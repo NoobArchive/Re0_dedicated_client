@@ -5,8 +5,10 @@
 
 ## 为什么要 overlay 而不是整棵树
 - 客户端资源在 APK 里是 **`.r` 容器**（`assets/misc/.../xxxx.r`，内容 = `[u32 len][payload]`），
-  运行时由客户端"解压资源"到缓存（`/sdcard/Android/data/com.shandagames.bop/files/cache/`），**启动会按 filelist 重新解压覆盖**，
-  所以**直接改缓存无效**，必须改包内 `.r`。
+  运行时解压到缓存（`/sdcard/Android/data/com.shandagames.bop/files/cache/`，文件名是 URL 编码的资源 URL）。
+- ⚠️ **客户端优先用缓存**：**只要缓存里已有该 `.r`，就不会从 APK 重解压**（我们实测：改包内 `.r` 后，
+  缓存里仍是旧文件，补丁不生效）。所以**改包后必须把对应 `.r` 的缓存删掉**（或整个 cache 清掉），
+  让它从 APK 重新解压。`.so` 例外：它是从 APK 的 `lib/` 直接加载，改包即生效。
 - 因此我们只保留**改动过的 Lua 文件**（`overlay/`），打包时把它们回封成 `.r` 再塞进 APK。
 
 ## 打包流程（MT MCP，Home=`/storage/emulated/0/MT2/mcp`）
