@@ -20,8 +20,11 @@
 4. MT：`mt_apk_open("re0_1.3.3.apk", temporary=false)` → `mt_apk_edit_open` →
    `mt_file_copy_workspace_entry(direction="local_to_edit_session", overwrite=true, locator="zip_entry:<path>", localPath="<Home>/<file>")`
    → `mt_apk_build(sign=true)` → `pm install -r`。
-5. 验证：`/data/app/.../lib/arm/libShellClient.so` md5 = 补丁版 `0fd9e6fd9bbcbd5f9d436c8a2f109ea2`；
-   Lua 可在 logcat 看 `[MCP]` 前缀的 `print`。
+   - ⚠️ **每次 `mt_apk_build` 只包含"这一个 edit session"的改动**。若要同时改多个条目（比如 Lua `.r` + `libShellClient.so`），
+     **必须放进同一个 edit session 一起 build**，否则后一次只改 Lua 的构建会把之前的 `.so` 补丁**丢掉**（我们踩过这个坑：
+     方案B的 `.so` 曾因此回退成原始版）。
+   - 安装后**验证**：`md5sum /data/app/.../lib/arm/libShellClient.so` == `0fd9e6fd9bbcbd5f9d436c8a2f109ea2`。
+   - 改过 Lua `.r` 的，**记得删对应缓存**（见上）。
 
 ## `.r` ↔ 逻辑路径 对照（本仓库用到的）
 | 包内 `.r` | overlay 文件 |

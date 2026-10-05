@@ -2,7 +2,18 @@
 
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 
-## 2026-10-05 — 方案B + 死亡上报（本轮）
+## 2026-10-05 — 完胜上报 + 踩坑（本轮）
+- `character/CPlayerClientLua.lua`：`OnDie` 里
+  - **本机(director)** 死亡 → 发 `CSendScriptedCmd("@SELFOUT")`；
+  - **非本机(敌人 AI)** 死亡 → 发 `CSendScriptedCmd("@ENEMYOUT " .. objectID)`（objectID = 2/3）。
+  - 服务端 `C2F #7`：`@SELFOUT` → 己方出局结算；两个 `@ENEMYOUT` → 完胜结算。
+- **坑（务必记住）**：
+  1. **MT `mt_apk_build` 只包含当前 edit session 的改动**：要改多个条目（`.r` + `.so`）必须**放进同一个 session 一起 build**，
+     否则新会话只改 Lua 的构建会把 `.so` 补丁**丢掉**（我们踩过 → 客户端"圈不上地/规则失效"）。
+  2. **改过 `.r` 必须删对应资源缓存**（客户端优先用缓存，不会自动重解压）。
+  3. 用"整段替换"改 Lua 时**别多留 `end`**：`loadfile` 失败会让 `m_luaBlock` 变成错误字符串 → `GameClientLoader` 卡死刷屏。
+
+## 2026-10-05 — 方案B + 死亡上报
 - `overlay/lua/misc/ShellClientLua/character/CPlayerClientLua.lua`
   - `OnDie`：**本机(director)死亡**时向 Field 发送 `CSendScriptedCmd("@SELFOUT")`（C2F #7），
     供服务端判定"己方队伍出局 → 结算"。服务端 handler 见 `Re0_dedicated_server` 的 `C2F #7`。
