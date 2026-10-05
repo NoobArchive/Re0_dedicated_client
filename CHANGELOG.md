@@ -2,6 +2,16 @@
 
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 
+## 2026-10-05 — 分数/节奏上报（最新）
+- `gamemain/CGameMainLua.lua`（包内 `.r` = `assets/misc/ShellClientLua/gamemain/b94260d63ad6a8ad5d4e2d16368af84a.r`，**该 `.r` 有 6 个条目，按顺序**）：
+  `OnUpdateWnd`（每秒）向 Field 上报：
+  - `@SCORE <nAllScore> <nAreaScore> <nComboScore> <nKillScore> <nKillCount>`
+    （`CBufferStream:new(StruScoreSize)` + `g_App:GetDirector():GetScoreInfo(buf)` + `UnpackStruScore`）
+  - `@RHYTHM <m_nMaxCombo> <m_nTotle> <m_nEvaluate> <aryCount[1..4]>`
+    （`CBufferStream:new(SRhythmDataSize)` + `GetRhythmData` + `UnpackRhythmData`）
+- 服务端：排行榜 `#14` 用上报的 `nAllScore`；结算 `#27` 的 StruScore（体积/连击/击杀）与 RhythmData 用上报值。
+- 注意 `GetAllGameScore()` 是**账号累计分（哨兵 999999999）**，不是对局分——别用它。
+
 ## 2026-10-05 — 完胜上报 + 踩坑（本轮）
 - `character/CPlayerClientLua.lua`：`OnDie` 里
   - **本机(director)** 死亡 → 发 `CSendScriptedCmd("@SELFOUT")`；
