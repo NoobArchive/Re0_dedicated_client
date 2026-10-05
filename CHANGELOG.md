@@ -1,0 +1,23 @@
+# 客户端改动 changelog
+
+> 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
+
+## 2026-10-05 — 方案B + 死亡上报（本轮）
+- `overlay/lua/misc/ShellClientLua/character/CPlayerClientLua.lua`
+  - `OnDie`：**本机(director)死亡**时向 Field 发送 `CSendScriptedCmd("@SELFOUT")`（C2F #7），
+    供服务端判定"己方队伍出局 → 结算"。服务端 handler 见 `Re0_dedicated_server` 的 `C2F #7`。
+  - 加了调试 `print`：文件加载时 `[MCP] CPlayerClientLua.lua loaded`；`OnDie` 时 `[MCP] OnDie ...`；
+    发送时 `[MCP] SELFOUT sent`。（诊断完可删，留着也无害。）
+- `overlay/lua/misc/ShellClientLua/scene/CGameSceneClientLua.lua`
+  - `OnPlayerKill`：`player1/player2:GetManor()` 前加 nil 判断，避免 `:131 attempt to index a nil value`
+    （AI 已被销毁时引擎仍回调全场广播）。
+- `libShellClient.so`（二进制补丁，不在 overlay）
+  - `CPlayerClient::OnSetPosition` @ **file offset `0x395d36`**：`50 b9`(`CBNZ R0`) → `00 bf`(`NOP`)，
+    使 **服务器模式也走本地基类 `CPlayer::OnSetPosition`**（本地圈地/退绕/闭环/填充）。
+  - 验证：`.so` md5 = `0fd9e6fd9bbcbd5f9d436c8a2f109ea2`。
+
+## 结论/坑（供参考）
+- 直接改资源缓存**无效**（启动按 filelist 重解压覆盖）。
+- 服务端**不要**发 `#3`（AI 二次死亡→崩溃）、**不要**发 `#15`（击杀提示→客户端"卡住/189"）。
+  方案B下客户端本地处理击杀。
+- `#1 AnswerJoinRoomSucceed` 的 `+10`(u32) = 场景 `GetTimeRemain()`（倒计时）。
