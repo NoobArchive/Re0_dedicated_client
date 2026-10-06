@@ -2,7 +2,7 @@
 
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 
-## 2026-10-06 — ★方案C：领地格增减上报（`.so` 钩子，md5 `6b0fe1143fbbb9672ca7c62031e70e65`）
+## 2026-10-06 — ★方案C：领地格增减上报（`.so` 钩子，md5 `36627b6a59ff4997df2a640ffd6bdea2`）
 - 在方案B + 拾取补丁之上新增（产物 `native_Gamma/libShellClient.patchedC2.so`，APK `re0_1.3.3_territory.apk`，仅替换了
   `lib/armeabi-v7a/libShellClient.so` 一个条目）：
   - `CManor::OnAddUnit` @ `0x33dfd0`、`CManor::OnRemoveUnit` @ `0x33e138`：格子进/出**本机**领地 → 写入待发缓冲；
@@ -17,10 +17,14 @@
   （SIGSEGV @ `0x6c80c0`），改为 `ADR` 运行时相对寻址 + 链接期差值；② 缓冲布局错位（格子存 `PB+0`，flush 却从 `PB+0xC4` 发）
   → 服务端收到**全 0 格**，改为**头部在 `PB+0`、格子从 `PB+2` 起**。两处已用 **Unicorn 全链路模拟**验证
   （含模拟 ASLR 基址 ≠0）。
-- ⚠️ **v4/v5（限速排空 + 每帧快速排空，当前 md5 `6b0fe1143fbbb9672ca7c62031e70e65`）**：
-  格子写入 64KB 大缓冲。**实测 `CGameConnToField::OnTick`（旧钩子）只有 1Hz**（4 批/秒 ≈ 1020 格/秒 → 大圈要 12 秒传完，
-  即"领地逐渐上传"）；v5 新增钩 **`CGameSceneClient::OnTick` @ `0x38fb2c`（每帧）≤3 批/帧** 快速排空；
-  保留 `OnTick`(1Hz) 与 Lua 发送前全量排空、进房清空缓冲（`0x388c4c`）。Unicorn 模拟 12 项全过。
+- ⚠️ **v4/v5（限速排空 + 每帧快速排空）**：格子写入 64KB 大缓冲；**实测 `CGameConnToField::OnTick`（旧钩子）只有 1Hz**
+  （4 批/秒 ≈ 1020 格/秒 → 大圈要 12 秒传完，即"领地逐渐上传"）；v5 新增钩 **`CGameSceneClient::OnTick` @ `0x38fb2c`
+  （每帧）≤3 批/帧** 快速排空；保留 `OnTick`(1Hz) 与 Lua 发送前全量排空、进房清空缓冲（`0x388c4c`）。Unicorn 模拟 12 项全过。
+- ⚠️ **v5.1（禁用自动重连判定，当前 md5 `36627b6a59ff4997df2a640ffd6bdea2`）**：`CGameConnToField::OnTick`
+  @ `0x388b38`：`09 d2`（`BHS` → ping ≥ `FieldReconnectTime`(3000) 走重连）→ `00 bf`（NOP）。
+  根因实测：**心跳其实每 2 秒都在发、服务端也每条都回 `0xFF`**；但心跳偶发晚到（KCP 重传/模拟器网络抖动）→
+  客户端写死的"未应答心跳 ≥3 秒即重连"触发 → "掉线/无限重连"。连接本身健康，直接禁用该判定。
+  （代价：真断线时客户端不再自愈，需手动重进。）
 - ⚠️ 游戏实际从 `files/modules/libShellClient.so` 加载（模块缓存，启动时自 APK 复制）；换包后若行为没变，删该文件强制刷新。
 
 ## 2026-10-06 — ★里程碑（决策）：领地变化改由客户端上报（待实现）
