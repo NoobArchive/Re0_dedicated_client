@@ -2,7 +2,7 @@
 
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 
-## 2026-10-06 — ★方案C：领地格增减上报（`.so` 钩子，md5 `41e8b53bbea23cdb42a1448aaba1e390`）
+## 2026-10-06 — ★方案C：领地格增减上报（`.so` 钩子，md5 `6b0fe1143fbbb9672ca7c62031e70e65`）
 - 在方案B + 拾取补丁之上新增（产物 `native_Gamma/libShellClient.patchedC2.so`，APK `re0_1.3.3_territory.apk`，仅替换了
   `lib/armeabi-v7a/libShellClient.so` 一个条目）：
   - `CManor::OnAddUnit` @ `0x33dfd0`、`CManor::OnRemoveUnit` @ `0x33e138`：格子进/出**本机**领地 → 写入待发缓冲；
@@ -17,10 +17,10 @@
   （SIGSEGV @ `0x6c80c0`），改为 `ADR` 运行时相对寻址 + 链接期差值；② 缓冲布局错位（格子存 `PB+0`，flush 却从 `PB+0xC4` 发）
   → 服务端收到**全 0 格**，改为**头部在 `PB+0`、格子从 `PB+2` 起**。两处已用 **Unicorn 全链路模拟**验证
   （含模拟 ASLR 基址 ≠0）。
-- ⚠️ **v4（限速排空，当前 md5 `41e8b53bbea23cdb42a1448aaba1e390`）**：修"大面积占领后掉线、无尽重连"——
-  格子写入 64KB 大缓冲，`OnTick` 每 tick ≤4 批；Lua 协议消息（`@SCORE`/`@ENEMYOUT`/`@SELFOUT`）发送前全量排空，
-  保证服务端在 `@ENEMYOUT` 前拿到完整领地（结算体积分随之修复）；新增**进房成功**（`0x388c4c`）钩子清空缓冲，
-  避免上一局残留计入新一局。Unicorn 模拟 11 项全过（分批/限速/排空/上限/进房清空/ASLR 基址）。
+- ⚠️ **v4/v5（限速排空 + 每帧快速排空，当前 md5 `6b0fe1143fbbb9672ca7c62031e70e65`）**：
+  格子写入 64KB 大缓冲。**实测 `CGameConnToField::OnTick`（旧钩子）只有 1Hz**（4 批/秒 ≈ 1020 格/秒 → 大圈要 12 秒传完，
+  即"领地逐渐上传"）；v5 新增钩 **`CGameSceneClient::OnTick` @ `0x38fb2c`（每帧）≤3 批/帧** 快速排空；
+  保留 `OnTick`(1Hz) 与 Lua 发送前全量排空、进房清空缓冲（`0x388c4c`）。Unicorn 模拟 12 项全过。
 - ⚠️ 游戏实际从 `files/modules/libShellClient.so` 加载（模块缓存，启动时自 APK 复制）；换包后若行为没变，删该文件强制刷新。
 
 ## 2026-10-06 — ★里程碑（决策）：领地变化改由客户端上报（待实现）
