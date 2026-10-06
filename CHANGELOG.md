@@ -2,6 +2,17 @@
 
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 
+## 2026-10-06 — ★里程碑（决策）：领地变化改由客户端上报（待实现）
+- **背景**：服务端重算领地与客户端本地圈地（方案B）长期对不齐——斜角走位时尤甚（单格宽幽灵长条）→
+  概率断连 / 远程吃水晶 / 服务端侧幻影灭队（排行榜归 0 而客户端仍正常存活）。分数不受影响，
+  但拾取、击杀、重生、团灭等领地判定不可靠，多客户端联机前必须根治。
+- **决定**：给 `libShellClient.so` 挂钩子，把领地格子的增/减上报服务端（服务端改为"照抄"）。
+  - 钩子候选（native，符号已核对）：`CManor::OnNewAddUnit` @ `0x33d990`、`CManor::OnRemoveUnit` @ `0x33e138`、
+    `CManor::AddManorUnit` @ `0x33e424`；客户端子类 `CManorClient::OnNewAddUnit` @ `0x392c50`、`CManorClient::AddManorUnit` @ `0x392f00`。
+  - 通道：复用 `C2F #7 CSendScriptedCmd`，形如 `@CELL <x> <y> <+1/-1>`。
+  - ⚠️ Lua 侧没有枚举格子的 API（只有 `GetManor():GetNodeCount()`）→ 必须做 **native trampoline/code cave**（非 NOP 级补丁）。
+- 服务端侧记录见 `Re0_dedicated_server/changelog.md`（同日 ★里程碑）；完整方案见 `NEXT-SESSION-4.md` §1。
+
 ## 2026-10-06 — 客户端可本地拾取（`.so` 补丁）+ 技能显示
 - `libShellClient.so`（**二进制补丁，不在 overlay**；在方案B的 `OnSetPosition` NOP 基础上再打两处）：
   - `CItemClient::OnCircle` @ file offset **`0x391cb6`**：`7b b9`(`CBNZ R3, locret`) → `00 bf`(`NOP`)
