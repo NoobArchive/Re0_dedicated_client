@@ -2,7 +2,7 @@
 
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 
-## 2026-10-06 — ★方案C：领地格增减上报（`.so` 钩子，md5 `453531f9b60a33fdad81a614ff3d104c`）
+## 2026-10-06 — ★方案C：领地格增减上报（`.so` 钩子，md5 `aad5962a5200bfcad4ed2845a7457e59`）
 - 在方案B + 拾取补丁之上新增（产物 `native_Gamma/libShellClient.patchedC2.so`，APK `re0_1.3.3_territory.apk`，仅替换了
   `lib/armeabi-v7a/libShellClient.so` 一个条目）：
   - `CManor::OnAddUnit` @ `0x33dfd0`、`CManor::OnRemoveUnit` @ `0x33e138`：格子进/出**本机**领地 → 批量上报；
@@ -12,6 +12,10 @@
   - 代码洞：`0x530fcc`（两 LOAD 间 `0x48c` 零填充，扩 LOAD1 `filesz/memsz` → `0x531458`）；
     待发缓冲：扩 LOAD2 `memsz` +`0x1000`（VA `0x6C8000`）。
 - 服务端配套 `C2F #12` 处理 + `CLIENT_AUTHORITATIVE=True`（见服务端 changelog 同日"★方案C 落地"）。
+- ⚠️ **踩坑（已修一版）**：首版把待发缓冲写成**链接期绝对地址** `0x6C8000` —— 真机 `.so` 基址随机（本进程 `0x05158000`），
+  进 field 秒崩（SIGSEGV fault addr `0x6c80c0`）。改为 `ADR` 运行时相对寻址 + 链接期差值（ASLR 安全），
+  产物 md5 更新为 `aad5962a5200bfcad4ed2845a7457e59`。
+- ⚠️ 游戏实际从 `files/modules/libShellClient.so` 加载（模块缓存，启动时自 APK 复制）；换包后若行为没变，删该文件强制刷新。
 
 ## 2026-10-06 — ★里程碑（决策）：领地变化改由客户端上报（待实现）
 - **背景**：服务端重算领地与客户端本地圈地（方案B）长期对不齐——斜角走位时尤甚（单格宽幽灵长条）→
