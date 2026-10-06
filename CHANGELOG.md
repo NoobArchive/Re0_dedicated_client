@@ -2,20 +2,24 @@
 
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 
-## 2026-10-06 — ★方案C：领地格增减上报（`.so` 钩子，md5 `931029ecd8118527fb35dbb9b0f4175e`）
+## 2026-10-06 — ★方案C：领地格增减上报（`.so` 钩子，md5 `ee6dd265a3e2ef64e0e5163ef17d0fb2`）
 - 在方案B + 拾取补丁之上新增（产物 `native_Gamma/libShellClient.patchedC2.so`，APK `re0_1.3.3_territory.apk`，仅替换了
   `lib/armeabi-v7a/libShellClient.so` 一个条目）：
-  - `CManor::OnAddUnit` @ `0x33dfd0`、`CManor::OnRemoveUnit` @ `0x33e138`：格子进/出**本机**领地 → 批量上报；
-    `CGameConnToField::OnTick` @ `0x388b14`：定时 flush。
+  - `CManor::OnAddUnit` @ `0x33dfd0`、`CManor::OnRemoveUnit` @ `0x33e138`：格子进/出**本机**领地 → 写入待发缓冲；
+    `CGameConnToField::OnTick` @ `0x388b14`：**限速排空**（每 tick ≤4 批）；
+    `CGameConnToField::SendShellMsg(pair const&,u32)` @ `0x3887bc`：Lua 协议发送前**全量排空**（≤24 批）。
   - 过滤：仅当 `this == g_App(director)->GetManor()`（`CGameAppClient::Inst()->+828->+292`）才上报。
   - 报文：`C2F #12` = `[12][u8 n][n×(u8 x,u8 y,u8 op)]`（op 1=加/2=删）；`CGameConnToField::SendShellMsg(conn, buf, len)`。
   - 代码洞：`0x530fcc`（两 LOAD 间 `0x48c` 零填充，扩 LOAD1 `filesz/memsz` → `0x531458`）；
-    待发缓冲：扩 LOAD2 `memsz` +`0x1000`（VA `0x6C8000`）。
+    待发缓冲：扩 LOAD2 `memsz` +`0x10000`（VA `0x6C8000`，容量 15000 格；每批 ≤255 格）。
 - 服务端配套 `C2F #12` 处理 + `CLIENT_AUTHORITATIVE=True`（见服务端 changelog 同日"★方案C 落地"）。
 - ⚠️ **踩坑（两处，均已修）**：① 待发缓冲写成**链接期绝对地址** `0x6C8000` → 真机 ASLR 下进 field 秒崩
   （SIGSEGV @ `0x6c80c0`），改为 `ADR` 运行时相对寻址 + 链接期差值；② 缓冲布局错位（格子存 `PB+0`，flush 却从 `PB+0xC4` 发）
   → 服务端收到**全 0 格**，改为**头部在 `PB+0`、格子从 `PB+2` 起**。两处已用 **Unicorn 全链路模拟**验证
-  （含模拟 ASLR 基址 ≠0）。当前产物 md5 `931029ecd8118527fb35dbb9b0f4175e`。
+  （含模拟 ASLR 基址 ≠0）。
+- ⚠️ **v4（限速排空，当前 md5 `ee6dd265a3e2ef64e0e5163ef17d0fb2`）**：修"大面积占领后掉线、无尽重连"——
+  格子写入 64KB 大缓冲，`OnTick` 每 tick ≤4 批；Lua 协议消息（`@SCORE`/`@ENEMYOUT`/`@SELFOUT`）发送前全量排空，
+  保证服务端在 `@ENEMYOUT` 前拿到完整领地（结算体积分随之修复）。Unicorn 模拟：分批/限速/排空/上限全部通过。
 - ⚠️ 游戏实际从 `files/modules/libShellClient.so` 加载（模块缓存，启动时自 APK 复制）；换包后若行为没变，删该文件强制刷新。
 
 ## 2026-10-06 — ★里程碑（决策）：领地变化改由客户端上报（待实现）
