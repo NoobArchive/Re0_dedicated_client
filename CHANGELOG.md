@@ -2,6 +2,17 @@
 
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 
+## 2026-10-06 — ★方案C：领地格增减上报（`.so` 钩子，md5 `453531f9b60a33fdad81a614ff3d104c`）
+- 在方案B + 拾取补丁之上新增（产物 `native_Gamma/libShellClient.patchedC2.so`，APK `re0_1.3.3_territory.apk`，仅替换了
+  `lib/armeabi-v7a/libShellClient.so` 一个条目）：
+  - `CManor::OnAddUnit` @ `0x33dfd0`、`CManor::OnRemoveUnit` @ `0x33e138`：格子进/出**本机**领地 → 批量上报；
+    `CGameConnToField::OnTick` @ `0x388b14`：定时 flush。
+  - 过滤：仅当 `this == g_App(director)->GetManor()`（`CGameAppClient::Inst()->+828->+292`）才上报。
+  - 报文：`C2F #12` = `[12][u8 n][n×(u8 x,u8 y,u8 op)]`（op 1=加/2=删）；`CGameConnToField::SendShellMsg(conn, buf, len)`。
+  - 代码洞：`0x530fcc`（两 LOAD 间 `0x48c` 零填充，扩 LOAD1 `filesz/memsz` → `0x531458`）；
+    待发缓冲：扩 LOAD2 `memsz` +`0x1000`（VA `0x6C8000`）。
+- 服务端配套 `C2F #12` 处理 + `CLIENT_AUTHORITATIVE=True`（见服务端 changelog 同日"★方案C 落地"）。
+
 ## 2026-10-06 — ★里程碑（决策）：领地变化改由客户端上报（待实现）
 - **背景**：服务端重算领地与客户端本地圈地（方案B）长期对不齐——斜角走位时尤甚（单格宽幽灵长条）→
   概率断连 / 远程吃水晶 / 服务端侧幻影灭队（排行榜归 0 而客户端仍正常存活）。分数不受影响，
