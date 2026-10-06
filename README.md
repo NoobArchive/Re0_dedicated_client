@@ -31,4 +31,5 @@
 | --- | --- |
 | `assets/misc/ShellClientLua/scene/16dd14d9cabad62744c59a38c6f14db4.r` | `overlay/lua/misc/ShellClientLua/scene/CGameSceneClientLua.lua` |
 | `assets/misc/ShellClientLua/character/66275db317eee2ef3451f5e885c15703.r` | `overlay/lua/misc/ShellClientLua/character/CPlayerClientLua.lua` |
+| `assets/misc/ShellClientLua/gamemain/b94260d63ad6a8ad5d4e2d16368af84a.r` | `overlay/lua/misc/ShellClientLua/gamemain/CGameMainLua.lua`（⚠️ 该 `.r` 是 **6 条**的容器，本文件 = 第 2 条，回封时不能只塞这一条） |
 | `lib/armeabi-v7a/libShellClient.so` | 见 CHANGELOG（二进制补丁 2 字节） |

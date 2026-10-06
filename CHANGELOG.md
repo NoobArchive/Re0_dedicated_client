@@ -2,7 +2,16 @@
 
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 
-## 2026-10-05 — 分数/节奏上报（最新）
+## 2026-10-06 — @SCORE 扩为 11 字段（s* + p*）；服务端改用服务端计分
+- `gamemain/CGameMainLua.lua`（`.r`）`OnUpdateWnd` 的 `@SCORE` 改为两套一起上报：
+  - `s*` = `GetScoreInfo` 的 StruScore：`sAll sArea sCombo sKill sKillCnt`
+  - `p*` = `GetSimple32Property(eSPT32_MaxAreaScore/KillScore/ComboScore/KillCount/MaxComboCount)` + `GetManor():GetNodeCount()`：`pArea pKill pCombo pKillCnt pMaxCombo pNode`
+- **实测结论（重要）**：服务端模式下 `GetScoreInfo` 与这些 `eSPT32_*` 全为 **0**（原版设计：服务器模式客户端不计分，
+  只发 `C2F #8`）；**只有 `GetManor():GetNodeCount()`（真实领地块数）有效**。
+  故服务端改为：体积=该节点数；击杀/连击=服务端按 `C2F #8`/`@ENEMYOUT` 复刻计算（见服务端 changelog 2026-10-06）。
+- **坑**：`CPlayerBaseData:GetArea()` 是玩家资料「大区」字段，**不是领地面积**。
+
+## 2026-10-05 — 分数/节奏上报
 - `gamemain/CGameMainLua.lua`（包内 `.r` = `assets/misc/ShellClientLua/gamemain/b94260d63ad6a8ad5d4e2d16368af84a.r`，**该 `.r` 有 6 个条目，按顺序**）：
   `OnUpdateWnd`（每秒）向 Field 上报：
   - `@SCORE <nAllScore> <nAreaScore> <nComboScore> <nKillScore> <nKillCount>`
