@@ -2,6 +2,16 @@
 
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 
+## 2026-10-06 — 客户端可本地拾取（`.so` 补丁）+ 技能显示
+- `libShellClient.so`（**二进制补丁，不在 overlay**；在方案B的 `OnSetPosition` NOP 基础上再打两处）：
+  - `CItemClient::OnCircle` @ file offset **`0x391cb6`**：`7b b9`(`CBNZ R3, locret`) → `00 bf`(`NOP`)
+  - `CItemClient::OnFreeCircle` @ file offset **`0x391ce4`**：`0b b9`(`CBNZ R3, locret`) → `00 bf`(`NOP`)
+  - 二者原本判断 `CGameSceneClient::IsServer()`（`*(u8*)(*(scene+456)+24)`）为真就跳过拾取；
+    NOP 后**服务器模式下客户端也能本地拾取**（吸附特效 / 删除道具），与方案B"客户端权威"一致。
+  - 验证 md5 = **`55d6d4a0657444f099f0db29bf94a192`**（= 方案B `OnSetPosition` NOP + 上面两处）。
+  - ⚠️ 经验本身仍由**服务端**给（`#25` 经验地块 + `#26` 拾取 → `#23 prop6/7`）；客户端拾取只负责画面。
+- 技能：可用性/等级由服务端驱动（`#11` 的 `+8` 技能等级、`#23 prop6/7 Exp/Level`、`#20` 冷却复位）。
+
 ## 2026-10-06 — @SCORE 扩为 11 字段（s* + p*）；服务端改用服务端计分
 - `gamemain/CGameMainLua.lua`（`.r`）`OnUpdateWnd` 的 `@SCORE` 改为两套一起上报：
   - `s*` = `GetScoreInfo` 的 StruScore：`sAll sArea sCombo sKill sKillCnt`
