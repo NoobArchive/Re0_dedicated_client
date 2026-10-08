@@ -2,6 +2,15 @@
 
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 
+## 2026-10-08 — 第7轮：overlay 漂移修复（补回 `@ENEMYOUT`；以实装 `.r` 为准）
+- **发现（重要）**：工作区 overlay 的 `CPlayerClientLua.lua` 与**实装 APK** 的 `.r` 内容不一致——
+  实装版 `OnDie` 非本机分支会发 `@ENEMYOUT <objectID>`（**服务端击杀计分的唯一来源**），而工作区版本缺失；
+  若从工作区重打包会**丢失该功能**（AI 击杀不再计分）。
+- 已把 `@ENEMYOUT` 分支补回 overlay（语义与实装一致）。服务端已配套"真人坑位上报忽略"（第 7 轮，防"A1 假人夺舍"）。
+- 实装 `.r` 结构确认：`[u32 len][明文 Lua]`（MT 打开 `re0_1.3.3_bili.apk` →
+  `assets/misc/ShellClientLua/character/66275db317eee2ef3451f5e885c15703.r`，8894B 读取确认）。
+- 教训：**".r 内实际字节"是唯一事实源**；每轮改 Lua 后应把最终文本同步回 overlay，避免下次打包回归。
+
 ## 2026-10-06 — ★方案C：领地格增减上报（`.so` 钩子，md5 `07cc33c892cfcb06bfa9d84c5608f113`）
 - 在方案B + 拾取补丁之上新增（产物 `native_Gamma/libShellClient.patchedC2.so`，APK `re0_1.3.3_territory.apk`，仅替换了
   `lib/armeabi-v7a/libShellClient.so` 一个条目）：

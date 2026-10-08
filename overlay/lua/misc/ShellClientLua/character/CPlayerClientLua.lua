@@ -71,6 +71,16 @@ function CPlayerClientLua:OnDie( Killer, bIsCollide )
 			NetMsg.m_scritp = "@SELFOUT";
 			pFieldConn:SendShellMsg( NetMsg );
 		end
+	else
+		-- ★ 自定义：非本机死亡（敌方 AI / 真人）上报 objectID → 服务端击杀计分/出局判定。
+		--   注意：真人坑位的上报会被服务端忽略（由本人 @SELFOUT 负责），见 field_server.on_enemy_killed。
+		--   ⚠️ 本分支曾在工作区 overlay 丢失（实装 .r 仍有）——它是击杀计分的唯一来源，勿删！
+		local pFieldConn = g_App:GetFieldConn();
+		if pFieldConn then
+			local NetMsg = CSendScriptedCmd:new();
+			NetMsg.m_scritp = "@ENEMYOUT " .. tostring(self:GetObjectID());
+			pFieldConn:SendShellMsg( NetMsg );
+		end
 	end
 	CPlayerClient.OnDie( self, Killer, bIsCollide );
 end
