@@ -62,23 +62,30 @@ end
 
 function CPlayerClientLua:OnDie( Killer, bIsCollide )
 	print("[MCP] CPlayerClientLua:OnDie", tostring(self), tostring(Killer));
+	-- ★ 击杀归属（第 7 轮）：解析 Killer（可能是玩家对象 / objectID(number) / nil）
+	local nK = 0;
+	if type( Killer ) == "number" then
+		nK = Killer;
+	elseif Killer ~= nil and Killer.GetObjectID ~= nil then
+		nK = Killer:GetObjectID() or 0;
+	end
 	if self == g_App:GetDirector() then
 		g_App:GetGameMain().m_bIsDie = true;
-		-- ★ 自定义：本机(己方)死亡上报给 Field 服务端 → 用于"队伍出局/结算"判定
+		-- ★ 自定义：本机(己方)死亡上报给 Field 服务端 → 出局判定 + 击杀归属
 		local pFieldConn = g_App:GetFieldConn();
 		if pFieldConn then
 			local NetMsg = CSendScriptedCmd:new();
-			NetMsg.m_scritp = "@SELFOUT";
+			NetMsg.m_scritp = "@SELFOUT " .. tostring( nK );
 			pFieldConn:SendShellMsg( NetMsg );
 		end
 	else
-		-- ★ 自定义：非本机死亡（敌方 AI / 真人）上报 objectID → 服务端击杀计分/出局判定。
-		--   注意：真人坑位的上报会被服务端忽略（由本人 @SELFOUT 负责），见 field_server.on_enemy_killed。
+		-- ★ 自定义：非本机死亡（敌方 AI / 真人）上报 <受害者oid> <killer oid> → 击杀计分/出局判定。
+		--   真人坑位的上报会被服务端忽略（由本人 @SELFOUT 负责），见 field_server.on_enemy_killed。
 		--   ⚠️ 本分支曾在工作区 overlay 丢失（实装 .r 仍有）——它是击杀计分的唯一来源，勿删！
 		local pFieldConn = g_App:GetFieldConn();
 		if pFieldConn then
 			local NetMsg = CSendScriptedCmd:new();
-			NetMsg.m_scritp = "@ENEMYOUT " .. tostring(self:GetObjectID());
+			NetMsg.m_scritp = "@ENEMYOUT " .. tostring( self:GetObjectID() ) .. " " .. tostring( nK );
 			pFieldConn:SendShellMsg( NetMsg );
 		end
 	end
