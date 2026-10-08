@@ -3,6 +3,20 @@
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 > 长期待办见独立 `TODO.md`。
 
+## 2026-10-08 — 击杀归属：`OnDie` 携带 Killer + 重打包（bop `re0_1.3.3_nat_killer.apk` / bili `re0_1.3.3_nat_killer_bili.apk`）
+- `overlay/.../character/CPlayerClientLua.lua`：`OnDie` 解析 `Killer`（兼容 number/userdata/nil）→
+  `@SELFOUT <killerOid>` / `@ENEMYOUT <oid> <killerOid>`；服务端据此归属击杀分/掉落并广播 `#3(victim,killer)`。
+- **打包流程（本轮确定，供复用）**：
+  1. 源包：`/storage/emulated/0/MT2/mcp/re0_apks/re0_1.3.3_territory_nat.apk`（bop）、`…_nat_bili.apk`（bili）；
+  2. 实装 `.r`（`assets/misc/ShellClientLua/character/66275db3….r`）= `[u32 len][Lua 文本]`（单记录）；
+     两包该条目**逐字节相同**（已对比）；
+  3. **等长改造**：新代码 +578B → 用"尾部/头部 CRLF→LF"腾出 206B（Lua 语义等价），整包保持 8894B；
+  4. MT MCP：`mt_apk_open`(绝对路径) → `mt_apk_edit_open` → `mt_apk_patch_bytes`（3 段，`expectedHex` 从读回取）
+     → `mt_apk_edit_check` → `mt_apk_build`(sign) → `adb shell pm install -r`；
+  5. 产物仅 1 个 zip 条目变化、大小不变、V1/V2/V3 签名一致（cert `a40da80a…`）；已装（20:03）。
+- **实验结论（重要）**：`files/cache/http%…` 里的 `.r` **不是**运行时读取源——手工改缓存后重启，
+  游戏仍执行原逻辑（版本服当前不做资源分发；缓存只是旁路）。⇒ **改 Lua 必须重打包 APK**。
+
 ## 2026-10-08 — 建档 `TODO.md`（客户端）
 - 新增独立 `TODO.md`（规则同 changelog：只加不减、错误条目留注记、完成补提交哈希）。
 - 首批条目：**击杀归属（OnDie 带 Killer）**、**`.so` 领地钩子只报"本机产生"的格**（修"归属慢一步"的根因、省一半流量）、

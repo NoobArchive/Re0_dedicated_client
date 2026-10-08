@@ -5,6 +5,19 @@
 
 ---
 
+## 2026-10-08（第 7 轮·续：击杀归属已落地 + 打包流程）
+
+- [x] **击杀归属（Overlay）**：`OnDie` 携带 Killer → `@SELFOUT <killerOid>` / `@ENEMYOUT <oid> <killerOid>`；
+  已重打包 bop/bili 两包并安装（见 `CHANGELOG.md` 同日条目）。〔待实机联合测试：铁头击杀、互杀横幅〕
+- [ ] **Magic9 固化（客户端侧修法，推荐）**：让**本机**也执行固化——现状：使用者本机不执行
+  （服务器模式本地技能路径被跳过），其他客户端经 `#19` 中继后为使用者执行 → 领地由其他方上报、分数归其他方。
+  需要定位本机 UseSkill(技能 2) 的本地执行门（与方案B NOP 的 `OnSetPosition` 类似的门）。
+- [ ] **铁头（技能 7）受害方判死**：若受害方客户端不出 `OnDie`，查 `CPlayerClient`/`CFightCalculator`
+  的碰撞死亡路径（服务端已就绪，只等客户端上报）。
+- [ ] **jinengjiacheng HUD**（技能积分加成提示）：元素为原生（`jinengjiacheng.wenzi/.shuzifuhao` +
+  `fx/cfg/jineng_jiacheng_{zi,da,xiao}.eft`）；需找字符串 xref 定位控制函数（本轮已记录线索，服务端侧待定）。
+- [ ] **打包流程文档化**：等长原位替换 + MT MCP 流程已记入 `CHANGELOG.md`（2026-10-08 击杀归属条目）。
+
 ## 2026-10-08（第 7 轮：建档）
 
 - [ ] **★击杀归属（Overlay 必做，服务端已待接）**：`character/CPlayerClientLua.lua` 的 `OnDie(Killer, bIsCollide)`
