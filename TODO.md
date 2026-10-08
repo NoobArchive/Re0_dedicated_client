@@ -5,6 +5,16 @@
 
 ---
 
+## 2026-10-08（第 7 轮·续2：铁头碰撞判死线索）
+
+- [ ] **铁头碰撞判死（CMPConcrete）**：`CMPConcrete` = 铁头魔法类；`OnAdd` @0x33cf60 → 调玩家虚表 +172
+  （推测登记"碰撞即死"状态）。`CPlayer::KilledByPlayer` @0x342054 为**虚调用**（无直接 code xref，需从 vtable 反查调用点）。
+  下一步：反编译 `CFightCalculator::UpdateMagic` @0x3349dc / `OnKilling` @0x334b04 及场景 tick 的碰撞检查，
+  确认"击杀方客户端是否会对（远程玩家×本机）的碰撞判死"；若不会 → 需补客户端逻辑或改由本机**主动碰撞检测**上报。
+- [ ] **实机判读**：复测后看 Field 日志——
+  `PVP KILL victim=… by=…` = 链路通；`ENEMYOUT real-victim … ignored` = 有上报但条件不符；
+  **两者都没有** = 客户端根本没判死（转上面那条深挖）。
+
 ## 2026-10-08（第 7 轮·续：击杀归属已落地 + 打包流程）
 
 - [x] **击杀归属（Overlay）**：`OnDie` 携带 Killer → `@SELFOUT <killerOid>` / `@ENEMYOUT <oid> <killerOid>`；
