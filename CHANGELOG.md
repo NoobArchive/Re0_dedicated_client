@@ -3,6 +3,27 @@
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 > 长期待办见独立 `TODO.md`。
 
+## 2026-10-09 — 对战表情：商城"使用"本地同步（overlay）+ 回封打包（`re0_1.3.3_face{,_bili}.apk`）
+- `overlay/lua/misc/ShellClientLua/ui_battleface/CWndBattleFaceItem.lua`：原版 `OnClickUse` 只发
+  `CUseBattleFace`、**不更新本地 PlayerDB** → 勾选/`IsUsing` 不即时变化。
+  补丁：发包后本地 `SetUsed(m_bUsed)`（走 `RegistCommitData` → 触发数据变更事件 → 界面即时刷新）。
+  ⚠️ 该补丁**非必需**：服务端同轮已用 `#1 NotifyPropertyChanged(block 10)` 回推整块，客户端 `UpdateFromServer`
+  会刷新 DB/界面——补丁只是让它**即时**。
+- 服务端配套（服务端仓库 `99b54fb`）：Field `SPlayerContex` 表情**按槽位**下发（原来压缩排列 → 错位）；
+  World `#45 BuyBattleFace`（回 `#50` + 回推）/`#46 UseBattleFace`（**同类内独占**：`battleface.txt` 的
+  `nKind` 1=出场/2=击杀/3=死亡；旧实现全局独占 → "设置不对"）。
+- **回封打包（本轮流程，注意 CONTRIBUTING）**：
+  1. **源包 = `re0_apks/` 里最后修改时间最新的 APK**（本轮 `re0_1.3.3_nat_killer{,_bili}.apk`，10-08 20:03）；
+  2. `.r` = `assets/misc/ShellClientLua/ui_battleface/223a4a580f956e02c6bba85d07827d95.r`
+     （**双记录容器**：`CWndBattleFaceItem` 4297B + `CWndBuyBattleFace` 1245B，合计 5550B）；
+  3. `build/make_ui_battleface_r.py <apk>`：用 `Gamma引擎相关/gamma_formats.py` 解/回封，
+     **等长**（filelist 记 `5550`；不足部分用尾部 `--` 注释填充 = HACKHACK）；
+  4. MT MCP：`workspace_open(re0_apks/…nat_killer.apk)` → `session_create` → `copy_entry(local_to_edit_session,
+     zip_entry:<上面的 .r>)` → `session_check`(passed) → `build(sign=true, output=re0_1.3.3_face{,_bili}.apk)`；
+     产物大小与源一致、cert `a40da80a…`、仅该 `.r` 变化；复制进 `re0_apks/`；
+  5. `adb shell pm install -r` 两个包 + **删除对应缓存**（
+     `Android/data/<pkg>/files/cache/*223a4a58*`）。
+
 ## 2026-10-08 — 击杀归属：`OnDie` 携带 Killer + 重打包（bop `re0_1.3.3_nat_killer.apk` / bili `re0_1.3.3_nat_killer_bili.apk`）
 - `overlay/.../character/CPlayerClientLua.lua`：`OnDie` 解析 `Killer`（兼容 number/userdata/nil）→
   `@SELFOUT <killerOid>` / `@ENEMYOUT <oid> <killerOid>`；服务端据此归属击杀分/掉落并广播 `#3(victim,killer)`。
