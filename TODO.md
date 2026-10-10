@@ -32,6 +32,9 @@
   （上面的①"注入阻塞"、下面代码洞"待确认"等旧结论都以此为准）。
   → 后续：① 进对局验证 `hits=N`（Houdini 执行运行时补丁）+ peer-kill 不崩；② 用本库写**线同步 handler（C 版）**。
 
+▸ 2026-10-10（夜·补）`fa9bf16`：库的标记文件路径改为**按包名动态拼**（`/proc/self/cmdline` → `/data/user/0/<包名>/files/re0hook.log`）
+  → 官方/B站双包通用（此前写死 bop，bili 包只能看 logcat）；重编 `libre0hook.so`（md5 `190ba220…`）并重打两包装机 ✓。
+
 ### ⚠️ 前置发现（2026-10-10）：**没有可用的 code cave**
 - 可执行 section 仅 `.plt`(4040B) 与 `.text`(2.87MB)；扫 `.text`/`.plt` 的零区：**`.text` 只有一个 15B 零区
   `0x3E58F8`，但它是字面量池**（有 2 处 DataRef `0x3e550c`/`0x3e551c`，末尾 `0x80000000`）→ 不可占用；

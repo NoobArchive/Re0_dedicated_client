@@ -3,6 +3,13 @@
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 > 长期待办见独立 `TODO.md`。
 
+## 2026-10-10（夜·补）— re0hook 标记文件路径**按包名动态化**（`fa9bf16`）
+
+- `re0hook.c` 的 `MARKER_PATH` 不再写死 `com.shandagames.bop`：改为读 `/proc/self/cmdline` 首段（= 当前进程包名）拼
+  `/data/user/0/<包名>/files/re0hook.log`（拿不到包名则只打 logcat）→ **官方 / B站双包通用**。
+- 已重编（`libre0hook.so` md5 `190ba220f0c3b4c3f69d88723500d389`）→ 重打 `re0_1.3.3_hook{,_bili}.apk`（同签名）→
+  `pm install -r` + 清 `files/modules/libShellClient.so` → 起游戏实测：库加载 ✓、`loaded`/`guard installed` ✓、标记文件正常 ✓。
+
 ## 2026-10-10（夜）— ★re0hook 注入打通：DT_NEEDED + C 库 + 运行时守卫（`re0_1.3.3_hook{,_bili}.apk`）
 
 - 产出与流程（详见 `re0hook/README.md`）：
