@@ -26,6 +26,7 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <link.h>
 #include <android/log.h>
 
@@ -129,16 +130,22 @@ static void patch_guard(void) {
 
 static void *watch_thread(void *arg) {
     (void)arg;
+    prctl(PR_SET_NAME, "re0hook-hb", 0, 0, 0);   /* 线程名 → /proc/<pid>/task/<tid>/comm 可直接看到 */
     volatile uint32_t *hits = (volatile uint32_t *)(g_parent + RE0_HITS_OFF);
     volatile uint32_t *skips = (volatile uint32_t *)(g_parent + RE0_SKIPS_OFF);
-    uint32_t lh = 0, ls = 0;
+    const unsigned char *guard = (const unsigned char *)(g_parent + RE0_GUARD_OFF);
+    uint32_t lh = 0, ls = 0, seq = 0;
     for (;;) {
         sleep(3);
         uint32_t h = *hits, s = *skips;
-        if (h != lh || s != ls) {
-            char buf[96];
-            snprintf(buf, sizeof(buf), "hits=%u null-skips=%u", h, s);
-            LOGI("%s", buf);
+        int ok = (guard[0] == re0_branch[0] && guard[1] == re0_branch[1] &&
+                  guard[2] == re0_branch[2] && guard[3] == re0_branch[3]);
+        /* 真·心跳（2026-10-10 用户口径）：**每 3s 无条件打一条** —— 一眼看出线程活着、补丁在位、计数多少；
+           `hits` 变化即证明 Houdini 执行了运行时写入的 trampoline。 */
+        LOGI("hb #%u hits=%u null-skips=%u guard=%s", seq++, h, s, ok ? "ok" : "REVERTED!");
+        if (h != lh || s != ls || !ok) {          /* 计数变化/补丁异常才落标记文件（避免文件刷屏） */
+            char buf[128];
+            snprintf(buf, sizeof(buf), "hits=%u null-skips=%u guard=%s", h, s, ok ? "ok" : "REVERTED!");
             marker(buf);
             lh = h;
             ls = s;
