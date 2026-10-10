@@ -3,6 +3,25 @@
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 > 长期待办见独立 `TODO.md`。
 
+## 2026-10-10（夜）— ★re0hook 注入打通：DT_NEEDED + C 库 + 运行时守卫（`re0_1.3.3_hook{,_bili}.apk`）
+
+- 产出与流程（详见 `re0hook/README.md`）：
+  - `native_Gamma/libShellClient.patchedD.so` = `patchedC2` + **借 `.dynamic` 空槽[35] 改写 `DT_NEEDED libre0hook.so`**
+    （**相对名**、双包通用；名字串写洞穴尾空闲区 `0x531410`，`DT_STRSZ` 放宽覆盖；**不碰 `.got`、不用 DEX/ELF 手术**）——
+    由 `re0hook/tools/mk_patch.py` 生成（keystone 汇编 + 结构 assert）。
+  - `re0hook/libre0hook.so`（NDK r30，`ELF32/ARM/DYN`）构造器：`dl_iterate_phdr` 找父库基址 → 校验 `0x33E55C` 原指令
+    → 把 86B trampoline 写进洞穴 `0x531110`（临时 mprotect）→ `0x33E55C` 改 `B.W 0x531110`
+    = **`CManor::AddManorUnit` peer-kill 空 owner 守卫（治 `fault 0x124`）**；命中/空 owner 计数写父库 bss `0x6D7000/4`，
+    另起线程每 3s 打 logcat（`adb logcat -s re0hook`）。旧 `re0hook.c`（mmap 版）已被此设计取代。
+  - `re0hook/tools/test_tramp.py`：Unicorn 全链路验证（SKIP/CONT/计数/SP 平衡）**PASS**。
+- **打包/装机（CONTRIBUTING：直接改 APK 包体）**：MT MCP `workspace_open → session_create → copy_entry×2 → check → build(sign)`
+  → `re0_1.3.3_hook.apk` / `re0_1.3.3_hook_bili.apk`（V1/V2/V3 同签名 `a40da80a…`）；`pm install -r` + **删
+  `files/modules/libShellClient.so`** 强制刷新。**实测**：`libre0hook.so` 从 `/data/app/.../lib/arm/` 加载 ✓、
+  `loaded`/`guard installed` 日志 ✓、进程内存 `0x33E55C` = `f2 f1 d8 bd`（`B.W 0x531110`）且 trampoline 字节与产物一致 ✓。
+- ⚠️ **重要修正**：`files/modules/libShellClient.so` **只是缓存**——游戏每次启动用 APK 里的 .so 覆盖它
+  （root 把目录设只读也挡不住）→ **改 .so 必须封包**；"删该文件强制刷新"= 让它从（新）APK 重新复制。
+- ⏳ 待实测：进对局画几笔 → logcat 出现 `hits=N`（= Houdini 确在执行运行时补丁）；真人局 peer-kill 不再 `fault 0x124`。
+
 ## 2026-10-10 — re0hook 注入库（运行时补丁）工程落地 + 编译通过（`re0hook/`）
 
 - 目的：`libShellClient.so` **没有可执行 code cave**（`.text` 唯一 15B 零区是字面池）→ 改走"**注入独立库、

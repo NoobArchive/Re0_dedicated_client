@@ -1,64 +1,81 @@
-# re0hook —— 运行时补丁注入库（armeabi-v7a / Android bionic）
+# re0hook —— 注入库（DT_NEEDED 被动加载 + 运行时打补丁）
 
-给《粉刷匠大作战》客户端用的**注入库**。`libShellClient.so` 里**没有可执行 code cave**（`.text` 唯一 15B 零区是
-字面池）→ 无法直接 `B.W <cave>` 打守卫/挂钩子。本库经 `libShellClient.so` 的 **`DT_NEEDED` 被动加载**，
-其**构造函数先跑**，于是可在**运行时**：
+> 2026-10-10 晚：**DT_NEEDED 注入链路已打通**（bop/bili 双包实测；见 `docs/__next-session/NEXT-SESSION-12.md`）。
+> 本目录 = 注入库源码 + 生成脚本 + 产物说明。父库改动在本目录的 `tools/mk_patch.py` 里（打在
+> `native_Gamma/libShellClient.patchedC2.so` 上，产出 `libShellClient.patchedD.so`）。
 
-1. 定位 `libShellClient.so` 的加载基址（`dl_iterate_phdr`；本 .so 的 `vaddr == file offset`）；
-2. 在**它附近** `mmap` 一段 **RWX**（`B.W` 只有 ±16MB，就近放保证够得着）；
-3. 在 RWX 里写 **trampoline**（重做被替换的原指令 + 我们的新逻辑）；
-4. `mprotect` 目标页 → 把原指令改成 `B.W <trampoline>`。
+## 1. 为什么是这条路（背景）
+- `libShellClient.so` **没有可执行 code cave** 的旧结论只对 `.text` 成立；实际上 **两个 LOAD 之间有
+  0x48C 零填充**（`0x530FCC..0x531458`），扩段 filesz 后就是可执行洞穴 —— `tools/native-binary/build_c2.py`
+  早就用它放了领地钩子（现役 `patchedC2`，md5 `07cc33…`）。
+- 但要写"复杂逻辑 handler"用 C 更可控 → 让父库**多一条 `DT_NEEDED` 指向我们自己的库**，库的构造函数在
+  父库任何用户代码之前运行，做**运行时打补丁**。
+- ⚠️ **游戏每次启动都会用 APK 里的 `.so` 覆盖 `files/modules/libShellClient.so`**（"模块缓存"）→
+  **改 `.so` 必须真正打进 APK**（`CONTRIBUTING.md`：请直接完整修改 APK 包体）。只改 `files/modules/` 无效。
 
-## 构建（Windows，NDK r30）
+## 2. 三个文件的关系
+```
+libShellClient.patchedC2.so   （线上版：方案B+拾取+方案C 领地钩子+阈值，md5 07cc33c892cfcb06bfa9d84c5608f113）
+        │  tools/mk_patch.py   （keystone 汇编守卫 trampoline + 改 .dynamic 加 DT_NEEDED + 放宽 DT_STRSZ）
+        ▼
+libShellClient.patchedD.so    （= C2 + DT_NEEDED "libre0hook.so"；md5 a8757330ea9517d6f04717a32ea497c4）
+        +  libre0hook.so      （本目录 build.bat 用 NDK r30 编出；ELF32/ARM/ET_DYN）
+        │  MT MCP：mt_apk_workspace_open → session_create → copy_entry(local_to_edit_session) ×2
+        │          → session_check → build(sign)
+        ▼
+re0_1.3.3_hook.apk / re0_1.3.3_hook_bili.apk   （lib/armeabi-v7a/ 下两个 .so；V1/V2/V3 同签名 a40da80a…）
+```
+
+## 3. ELF 改写怎么做（都在 `tools/mk_patch.py` 里有 assert 守卫）
+| 项 | 值 |
+|---|---|
+| `.dynamic` 表 | 文件偏移 `0x553F90`，声明 41 槽；实际 [34] 之后全 0 → **借空槽 [35] 写 `DT_NEEDED`**，后面的 0 槽天然充当终止 `DT_NULL`（**不碰 `.got`**） |
+| 名字串 | `libre0hook.so`（**相对名**，双包通用）写进洞穴尾空闲区 `0x531410` |
+| `DT_STRSZ` | `0xEDDB3` → `0x4E4812`（放宽覆盖名字串；bionic 按 dynamic 表解析，不按节） |
+| 运行时 trampoline | 父库洞穴空闲区 `0x531110..0x531166`（86B，由 C 库运行时写入） |
+| 计数器 | 父库扩展 bss 空闲段 `0x6D7000`(hits)/`0x6D7004`(null-skips)（领地缓冲只用到 `0x6D2FD8`） |
+
+## 4. 首个负载：`CManor::AddManorUnit` peer-kill **空 owner 守卫**（治 `fault 0x124`）
+```
+0x33E55C  ldr.w r3,[r1,#0x124]      ← 原指令，被改成 B.W 0x531110
+0x33E560  ldr.w r2,[r0,#0x124]      ← R0 = 上一次虚调用返回的 owner，可为 NULL → fault addr 0x124
+```
+trampoline（keystone 汇编，`tools/mk_patch.py`；Unicorn 已验证 SKIP/CONT/计数/SP 平衡）：
+```
+ldr.w r3,[r1,#0x124]        ; 原指令
+cmp   r0,#0
+beq   null_path
+ldr.w r2,[r0,#0x124]        ; 原指令
+b     bump_hits             ; hits++ → b.w 0x33E564（原路径）
+null_path:                  ; skips++ → b.w 0x33E57C（跳过击杀）
+```
+构造器另起线程每 3 秒把计数打到 logcat：`adb logcat -s re0hook`（**`hits=` 出现 = 运行时补丁真的被执行**）。
+
+## 5. 构建 / 部署 / 验证
 ```bat
+:: 1) 生成父库 DT_NEEDED 版 + blob 头（需要 tools/native-binary/asm 下的 keystone）
+python tools\mk_patch.py
+:: 2) 编注入库（NDK r30）
 build.bat
+:: 3) 离线验证 trampoline 逻辑（Unicorn）
+python tools\test_tramp.py        :: 期望 RESULT: PASS
 ```
-（等价命令，见 `docs/native-toolchain.md` §2-B）
-```bat
-set NDK=D:\Android\Sdk\ndk\30.0.16248370
-"%NDK%\toolchains\llvm\prebuilt\windows-x86_64\bin\armv7a-linux-androideabi21-clang.cmd" ^
-    -shared -fPIC -O2 -o libre0hook.so re0hook.c
-```
-校验：`llvm-readelf -h libre0hook.so` → **Class=ELF32 / Machine=ARM / Type=DYN**；`-d` 应含 `DT_NEEDED libc.so`、
-`DT_INIT_ARRAY`。
+部署（实测流程，Windows 侧 adb + MT MCP 8787）：
+1. `adb push` 两个产物到 `/storage/emulated/0/MT2/mcp/re0_apks/`；
+2. MT MCP：`mt_apk_workspace_open`(最新源 APK) → `mt_apk_session_create` → `mt_apk_copy_entry`
+   (`direction=local_to_edit_session`) 替换 `lib/armeabi-v7a/libShellClient.so`、新增 `lib/armeabi-v7a/libre0hook.so`
+   → `mt_apk_session_check` → `mt_apk_build`(sign=true)；
+3. `pm install -r` 新 APK；**删** `files/modules/libShellClient.so` 强制刷新；
+4. 起游戏 → `adb logcat -s re0hook` 应见 `loaded` / `guard installed`；`/proc/<pid>/maps` 应见 `libre0hook.so`（在 `/data/app/.../lib/arm/`）。
 
-## 注入（把库里塞进游戏）
-1. 把 `libre0hook.so` 放进 **APK** 的 `lib/armeabi-v7a/libre0hook.so`（装机后落到 app native 库目录，
-   bionic 对裸名 `DT_NEEDED` 可搜到）。
-2. 给 `libShellClient.so`（`lib/armeabi-v7a/` 那份，= `native_Gamma/libShellClient.so`）的 `.dynamic`
-   追加一条 **`DT_NEEDED libre0hook.so`**（名字写进 `.dynstr` 尾部 padding）。
-   - **必须保留 `DT_NULL` 终止**、条目数够，否则**加载器直接拒载**（游戏起不来）。
-   - 可用 MT MCP（`mt_apk_*`）改 APK；或本地改 .so 后回封。
-3. 装 APK（`adb shell pm install -r <设备路径>` + **清缓存**：见 `CONTRIBUTING.md`）。
+## 6. 已踩的坑（供复用）
+- `.bat` 必须**纯 ASCII**（中文注释会被 cmd 按 GBK 解析炸掉）。
+- 手编 Thumb 近跳：**无条件 `b` 是 11 位立即数**（`11100 imm11`）、条件跳才是 8 位；编错会偏移 512 字节。
+- `ldr/str r3,[r12]` 因基址是 r12 → 必须 32 位编码（4B），布局要用"两遍汇编"定址，别硬编码偏移。
+- **`files/modules/` 只是缓存**：游戏启动时从 APK 复制覆盖（即使用 root 把目录设只读也会被覆盖）→ 必须封包。
+- MT MCP 的 `mt_apk_copy_entry` 合法 `direction` 只有 `workspace_to_local` / `local_to_edit_session`。
 
-## 验证
-- 加载即写 `/data/local/tmp/re0hook.log`：
-  ```
-  re0hook: libShellClient base=0x.....
-  re0hook: base=0x..... tramp=0x..... OK
-  ```
-  （见 `adb shell cat /data/local/tmp/re0hook.log`。）构造函数先于被依赖库自身初始化执行——所以这行**出现在游戏初始化前**。
-- 之后 `0x33E55C` 处已变成 `B.W tramp`，`CManor::AddManorUnit` 的 peer-kill 分支在 **owner==NULL 时跳过击杀**
-  （治 `fault 0x124`：t23/t25/t28/t30）。
-
-## 首个补丁：`CManor::AddManorUnit` peer-kill 空 owner 守卫
-```
-0x33E55C  LDR.W R3,[R1,#0x124]     →  B.W <tramp>
-tramp:  ldr.w r3,[r1,#0x124]   ; 原指令
-        cmp   r0,#0
-        beq   skip             ; R0(owner)==0 → 跳过击杀
-        ldr.w r2,[r0,#0x124]   ; 原指令
-        → 0x33E564（继续正常路径）
-skip:   → 0x33E57C（跳过击杀）
-```
-（trampoline 用 `ldr pc,[pc,#..]` 从**同页字面量**取绝对目标，避免手编 `B.W` 的远跳；`CONT/SKIP` 在运行时按 base 填。）
-
-## 后续可加的补丁（同一框架）
-- **轨迹线同步 / 归属**（需给 `CGameConnToField` 注入新消息 handler：hook `RegisterMsgCmd@0x389844` 追加表项，
-  handler 按 `objectID` → `manor->CreateManorLine`（`CManorClient::CreateManorLine@0x392B04`）→ 逐格 `AddUnit`）；
-- `CManor::RemovePlayer` 空旗删除守卫（备选 B：`0x33E9B4` `2b b9`→`05 e0`，**2 字节、位置无关**，最简单，先小试可用它验证注入链路）。
-
-## 注意
-- `re0hook.c` 里**只做运行时补丁**；补丁目标/branch 目标等都**按 base 动态算**，不用绝对硬编码。
-- 若 `mmap` 拿不到 ±16MB 的近地址，`B.W` 不够远 → 需改用"两跳 veneer"或 `ldr pc,[pc,#..]`+字面量方案。
-- ⚠️ 改 `.dynamic` 有**拒载**风险；每次改完先确认游戏能起、`re0hook.log` 有输出。
+## 7. 下一步（见 NEXT-SESSION-12.md）
+- 用本库写**线同步 handler**（C 版：hook `RegisterMsgCmd` 追加 `#0x40 LineSync` → `CreateManorLine`/`AddUnit`/`SetCurLine`）
+  或继续洞穴 asm；以及"击杀归属"等。
+- 本库路径/标记按包名硬编码了 bop（`MARKER_PATH`），做 bili 专用逻辑时注意（当前 logcat 均可用）。

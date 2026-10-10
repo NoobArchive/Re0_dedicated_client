@@ -1,149 +1,150 @@
-// re0hook —— 注入到《粉刷匠大作战》进程的"运行时补丁"库（armeabi-v7a / bionic）。
+// re0hook.c —— 以 DT_NEEDED 被 libShellClient.so 加载的注入库（armeabi-v7a / bionic）。
 //
-// 用途：`libShellClient.so` 里**没有可执行 code cave**（.text 唯一 15B 零区是字面池）→ 无法直接 `B.W <cave>`。
-// 本库由 `libShellClient.so` 的 `DT_NEEDED` 被动加载，其**构造函数**先跑，于是我们可以在**运行时**：
-//   ① 找到 libShellClient 的加载基址；
-//   ② 在它附近 mmap 一段 **RWX** 内存（保证 B.W 的 ±16MB 范围够用），在里面写 trampoline；
-//   ③ mprotect 目标页 → 把原指令改成 `B.W <trampoline>`。
+// 角色：patchedD.so（= patchedC2 + DT_NEEDED 指向本库）在加载时会先加载本库并跑本库构造函数。
+// 构造函数的负载（首个补丁，治 fault 0x124）：
+//   ① 用 dl_iterate_phdr 找到父库 libShellClient 的运行时基址；
+//   ② 校验父库 0x33E55C 处原指令（ldr.w r3,[r1,#0x124]），把 trampoline（86B，见
+//      tools/mk_patch.py 用 keystone 汇编）写进父库洞穴空闲区 0x531110（临时 mprotect）；
+//   ③ 把 0x33E55C 改成 B.W 0x531110 —— CManor::AddManorUnit 的 peer-kill 分支此后：
+//        owner(r0) == NULL → 跳过击杀（原为 LDR [r0+0x124] → fault addr 0x124 硬崩）
+//        owner != NULL     → 原语义继续（0x33E564）
+//      trampoline 顺带把「命中次数 / 空 owner 次数」记到父库扩展 bss 的 0x6D7000/0x6D7004；
+//      本库另起一个线程每 3 秒把计数打到 logcat（`adb logcat -s re0hook`）——用来证明
+//      「运行时补丁在 Houdini 下真的被执行」。
 //
-// 首个补丁：`CManor::AddManorUnit` 的 **peer-kill 空 owner 守卫**（治 `fault 0x124`，见 r0_install_* ）。
-// 原逻辑（文件偏移，vaddr==file offset）：
-//   0x33E554  LDR  R3,[R0] ; LDR R3,[R3,#8] ; BLX R3   ; R0 = peer 旗的 owner 玩家（可 NULL）
-//   0x33E55A  LDR  R1,[R5,#0x50]
-//   0x33E55C  LDR.W R3,[R1,#0x124]
-//   0x33E560  LDR.W R2,[R0,#0x124]   ; ← R0==0 → fault 0x124
-//   0x33E564  MOV  R8,R0 ; CMP R2,R3 ; BEQ loc_33E57C ; ... ; loc_33E57C: ADDS R7,#1
-// 我们只替换 **0x33E55C 这一条(4B)** 为 `B.W <tramp>`；tramp 里重做原指令，并在 R0==0 时跳到 0x33E57C（跳过击杀）。
+// 依赖：re0_patch_blobs.h（由 tools/mk_patch.py 生成，勿手改）
+// 构建：build.bat
 //
-// 构建见同目录 build.bat / README.md。
+// 注：路径/偏移全部是「父库内偏移」，运行时按 base 相加；trampoline 内部引用全为 PC 相对，
+//     因此补丁对 ASLR 免疫（Unicorn 已按 BASE≠0 验证，见 tools/test_tramp.py）。
 
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <link.h>
-#include <pthread.h>
+#include <android/log.h>
 
-// 目标 .so 的文件名（bionic 里 dlpi_name 是完整路径）
-#define TARGET_SO "libShellClient.so"
+#include "re0_patch_blobs.h"
 
-// ---- 运行时补丁原语 --------------------------------------------------------
-static uintptr_t g_base = 0;     // libShellClient 的加载基址（vaddr==file_offset）
-static uintptr_t g_tramp = 0;    // 我们 mmap 的 RWX trampoline 区
+#define TAG "re0hook"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
 
-static size_t g_page = 0;
+#define PARENT_SUBSTR "libShellClient.so"
+#define MARKER_PATH "/data/user/0/com.shandagames.bop/files/re0hook.log"
 
-static void r0_log(const char *s) {
-    // 写 /data/local/tmp/re0hook.log（app 通常有权限；失败则静默）
-    int fd = open("/data/local/tmp/re0hook.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
-    if (fd >= 0) { write(fd, s, strlen(s)); write(fd, "\n", 1); close(fd); }
-}
+static uintptr_t g_parent = 0;
 
-// 把 [addr, addr+len) 所在页改成 RWX，写 bytes，再尝试恢复
-static int r0_patch(uintptr_t addr, const void *bytes, size_t len) {
-    if (!g_page) g_page = (size_t)sysconf(_SC_PAGESIZE);
-    uintptr_t s = addr & ~(g_page - 1);
-    uintptr_t e = (addr + len + g_page - 1) & ~(g_page - 1);
-    if (mprotect((void *)s, e - s, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return -1;
-    memcpy((void *)addr, bytes, len);
-    __builtin___clear_cache((char *)addr, (char *)(addr + len));
-    mprotect((void *)s, e - s, PROT_READ | PROT_EXEC);
-    return 0;
-}
-
-// 在 base 附近 mmap 一段 RWX（B.W 只有 ±16MB；就近放保证够得着）
-static uintptr_t r0_alloc_exec_near(uintptr_t base, size_t len) {
-    if (!g_page) g_page = (size_t)sysconf(_SC_PAGESIZE);
-    len = (len + g_page - 1) & ~(g_page - 1);
-    for (int i = 1; i <= 64; i++) {                 // 从 base+16MB 起，逐 16MB 试
-        uintptr_t hint = base + (uintptr_t)i * (16u << 20);
-        void *p = mmap((void *)hint, len, PROT_READ | PROT_WRITE | PROT_EXEC,
-                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (p == MAP_FAILED) continue;
-        // 确保与原址距离 < 16MB（给随后打补丁的地点）
-        return (uintptr_t)p;
+static void marker(const char *line) {
+    int fd = open(MARKER_PATH, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd >= 0) {
+        write(fd, line, strlen(line));
+        write(fd, "\n", 1);
+        close(fd);
     }
-    return 0;
 }
 
-// Thumb-2 `B.W` (T4) 编码：从 pc(指令地址) 跳到 target(偶数地址)
-static uint32_t r0_enc_bw(uint32_t pc, uint32_t target) {
-    int32_t off = (int32_t)(target & ~1u) - (int32_t)(pc + 4);
-    uint32_t S = (off >> 24) & 1, I1 = (off >> 23) & 1, I2 = (off >> 22) & 1;
-    uint32_t imm10 = (off >> 12) & 0x3FF, imm11 = (off >> 1) & 0x7FF;
-    uint32_t J1 = (~(I1 ^ S)) & 1, J2 = (~(I2 ^ S)) & 1;
-    uint32_t hw1 = 0xF000u | (S << 10) | imm10;
-    uint32_t hw2 = 0x9000u | (J1 << 13) | (J2 << 11) | imm11;
-    return hw1 | (hw2 << 16);
-}
-
-// ---- 定位 libShellClient ---------------------------------------------------
-struct find_ctx { uintptr_t base; };
-static int r0_phdr_cb(struct dl_phdr_info *info, size_t size, void *data) {
+static int find_parent_cb(struct dl_phdr_info *info, size_t size, void *data) {
     (void)size;
-    struct find_ctx *c = (struct find_ctx *)data;
-    const char *n = info->dlpi_name ? info->dlpi_name : "";
-    if (strstr(n, TARGET_SO) != NULL) { c->base = (uintptr_t)info->dlpi_addr; return 1; }
-    return 0;
-}
-static uintptr_t r0_find_base(void) {
-    struct find_ctx c = {0};
-    dl_iterate_phdr(r0_phdr_cb, &c);
-    return c.base;
-}
-
-// ---- 补丁 1：CManor::AddManorUnit peer-kill 空 owner 守卫 -------------------
-// trampoline（24B，16 对齐）：
-//   T+0  ldr.w r3,[r1,#0x124]     ; 原 0x33E55C
-//   T+4  cmp   r0,#0
-//   T+6  beq   1f                  ; R0==0 → skip
-//   T+8  ldr.w r2,[r0,#0x124]     ; 原 0x33E560
-//   T+12 ldr   pc,[pc,#0]         ; → 字面量 @T+16 = CONT
-//   T+14 ldr   pc,[pc,#4]         ; → 字面量 @T+20 = SKIP
-//   T+16 <CONT>  = base+0x33E564|1
-//   T+20 <SKIP>  = base+0x33E57C|1
-static int r0_install_addmanor_guard(uintptr_t base) {
-    uintptr_t T = r0_alloc_exec_near(base, 64);
-    if (!T) { r0_log("re0hook: mmap exec failed"); return -1; }
-    T = (T + 15) & ~(uintptr_t)15;               // 16 对齐（ldr pc 字面量对齐依赖）
-    g_tramp = T;
-    if (T - base > (15u << 20)) {                // B.W 范围兜底
-        r0_log("re0hook: tramp too far"); return -1;
+    if (info->dlpi_name && strstr(info->dlpi_name, PARENT_SUBSTR)) {
+        *(uintptr_t *)data = (uintptr_t)info->dlpi_addr;
+        LOGI("parent: %s base=%p", info->dlpi_name, (void *)(uintptr_t)info->dlpi_addr);
+        return 1;
     }
-    uint8_t *t = (uint8_t *)T;
-    // ldr.w r3,[r1,#0x124]
-    t[0]=0x31; t[1]=0x24; t[2]=0xF8; t[3]=0xD1;
-    // cmp r0,#0
-    t[4]=0x00; t[5]=0x28;
-    // beq T+14  (cond B T1: target = (addr+4) + imm8*2 → imm8 = (14-6-4)/2 = 2)
-    t[6]=0x02; t[7]=0xD0;
-    // ldr.w r2,[r0,#0x124]
-    t[8]=0x21; t[9]=0x24; t[10]=0xF0; t[11]=0xD0;
-    // ldr pc,[pc,#0]  (T1: 0x4F00|imm8; base=Align(addr+4,4); addr=T+12→PC=T+16→@T+16)
-    t[12]=0x00; t[13]=0x4F;
-    // ldr pc,[pc,#4]  (addr=T+14→PC=T+18→Align=T+16; +4 → @T+20)
-    t[14]=0x01; t[15]=0x4F;
-    *(uint32_t *)(t + 16) = (uint32_t)(base + 0x33E564) | 1u;   // CONT
-    *(uint32_t *)(t + 20) = (uint32_t)(base + 0x33E57C) | 1u;   // SKIP
-    __builtin___clear_cache((char *)t, (char *)(t + 24));
-
-    // 把 0x33E55C 的 4 字节改成 B.W T
-    uint32_t bw = r0_enc_bw((uint32_t)(base + 0x33E55C), (uint32_t)T);
-    if (r0_patch(base + 0x33E55C, &bw, 4) != 0) { r0_log("re0hook: patch 0x33E55C failed"); return -1; }
-    char buf[128];
-    snprintf(buf, sizeof(buf), "re0hook: base=%p tramp=%p OK", (void *)base, (void *)T);
-    r0_log(buf);
     return 0;
 }
 
-// ---- 构造函数（DT_INIT_ARRAY；被依赖库初始化前执行） ------------------------
+static size_t page_size(void) {
+    static size_t pg = 0;
+    if (!pg) pg = (size_t)sysconf(_SC_PAGESIZE);
+    return pg;
+}
+
+static int range_set(uintptr_t addr, size_t len, int prot) {
+    size_t pg = page_size();
+    uintptr_t s = addr & ~(uintptr_t)(pg - 1);
+    uintptr_t e = (addr + len + pg - 1) & ~(uintptr_t)(pg - 1);
+    return mprotect((void *)s, e - s, prot);
+}
+
+static void patch_guard(void) {
+    unsigned char *guard = (unsigned char *)(g_parent + RE0_GUARD_OFF);
+    unsigned char *tramp = (unsigned char *)(g_parent + RE0_TRAMP_OFF);
+
+    if (guard[0] == re0_branch[0] && guard[1] == re0_branch[1] &&
+        guard[2] == re0_branch[2] && guard[3] == re0_branch[3]) {
+        LOGI("guard already installed");
+        marker("guard already installed");
+        return;
+    }
+    if (!(guard[0] == RE0_EXPECT0 && guard[1] == RE0_EXPECT1 &&
+          guard[2] == RE0_EXPECT2 && guard[3] == RE0_EXPECT3)) {
+        LOGW("unexpected bytes @%#lx: %02x %02x %02x %02x (skip)",
+             (unsigned long)RE0_GUARD_OFF, guard[0], guard[1], guard[2], guard[3]);
+        marker("guard bytes mismatch, skip");
+        return;
+    }
+    if (range_set((uintptr_t)tramp, RE0_TRAMP_LEN, PROT_READ | PROT_WRITE) != 0) {
+        LOGW("mprotect tramp fail errno=%d", errno);
+        return;
+    }
+    memcpy(tramp, re0_tramp, RE0_TRAMP_LEN);
+    __builtin___clear_cache((char *)tramp, (char *)tramp + RE0_TRAMP_LEN);
+    range_set((uintptr_t)tramp, RE0_TRAMP_LEN, PROT_READ);
+
+    if (range_set((uintptr_t)guard, 4, PROT_READ | PROT_WRITE) != 0) {
+        LOGW("mprotect guard fail errno=%d", errno);
+        return;
+    }
+    memcpy(guard, re0_branch, 4);
+    __builtin___clear_cache((char *)guard, (char *)guard + 4);
+    range_set((uintptr_t)guard, 4, PROT_READ);
+
+    LOGI("guard installed: tramp=%p counters=%p/%p",
+         (void *)tramp, (void *)(g_parent + RE0_HITS_OFF), (void *)(g_parent + RE0_SKIPS_OFF));
+    marker("guard installed");
+}
+
+static void *watch_thread(void *arg) {
+    (void)arg;
+    volatile uint32_t *hits = (volatile uint32_t *)(g_parent + RE0_HITS_OFF);
+    volatile uint32_t *skips = (volatile uint32_t *)(g_parent + RE0_SKIPS_OFF);
+    uint32_t lh = 0, ls = 0;
+    for (;;) {
+        sleep(3);
+        uint32_t h = *hits, s = *skips;
+        if (h != lh || s != ls) {
+            char buf[96];
+            snprintf(buf, sizeof(buf), "hits=%u null-skips=%u", h, s);
+            LOGI("%s", buf);
+            marker(buf);
+            lh = h;
+            ls = s;
+        }
+    }
+    return NULL;
+}
+
 __attribute__((constructor)) static void re0_init(void) {
-    g_base = r0_find_base();
-    if (!g_base) { r0_log("re0hook: libShellClient not found"); return; }
-    char buf[96];
-    snprintf(buf, sizeof(buf), "re0hook: libShellClient base=%p", (void *)g_base);
-    r0_log(buf);
-    r0_install_addmanor_guard(g_base);
+    struct ctx { uintptr_t base; } c = {0};
+    dl_iterate_phdr(find_parent_cb, &c.base);
+    g_parent = c.base;
+    LOGI("loaded pid=%d parent=%p", (int)getpid(), (void *)g_parent);
+    marker("loaded");
+    if (!g_parent) {
+        LOGW("parent libShellClient not found");
+        return;
+    }
+    patch_guard();
+    pthread_t th;
+    if (pthread_create(&th, NULL, watch_thread, NULL) == 0) {
+        pthread_detach(th);
+    } else {
+        LOGW("pthread_create fail errno=%d", errno);
+    }
 }

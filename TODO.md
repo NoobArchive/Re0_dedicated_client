@@ -19,6 +19,19 @@
  ② **改 DEX**（更省）：在 app 早期类的静态初始化里 `System.loadLibrary("re0hook")`；库内**起线程轮询**等
    `libShellClient` 出现（`dl_iterate_phdr`/`/proc/self/maps`）再打补丁 —— **免 ELF 手术**、可行度高（推荐先试 ②）。
 
+▸ 2026-10-10（夜）**已打通 ✓（路线比 ①② 都简单）**：不需要 DEX 改造——父库可直接**静态改 .so 文件**
+（方案C 早就用"两 LOAD 间 0x48C 零填充"当洞穴；本目录 `re0hook/`）：
+  1. 借 `.dynamic` **空槽 [35]** 写 `DT_NEEDED libre0hook.so`（**相对名**，双包通用；名字串放洞穴尾 `0x531410`，
+     `DT_STRSZ` 放宽覆盖）——`re0hook/tools/mk_patch.py` 生成 `libShellClient.patchedD.so`；
+  2. `re0hook/libre0hook.so`（NDK r30）构造器：找父库基址 → 运行时把 86B trampoline 写进洞穴 `0x531110`
+     → `0x33E55C` 改 `B.W` → **首个负载 = `CManor::AddManorUnit` 空 owner 守卫（治 `fault 0x124`）**；
+     计数器写父库 bss `0x6D7000/4`，线程每 3s 打 logcat（`hits=`/`null-skips=`）。
+  3. Unicorn 验证 PASS（`re0hook/tools/test_tramp.py`）；MT MCP 封包 → `re0_1.3.3_hook{,_bili}.apk`（同签名）已装机，
+     `loaded`/`guard installed` ✓、内存字节 ✓（详见 `CHANGELOG.md` 同日条目与 `re0hook/README.md`）。
+  ⚠️ **修正**：`files/modules/libShellClient.so` 是**缓存**，启动时会被 APK 里的 .so 覆盖 → **改 .so 必须封包**
+  （上面的①"注入阻塞"、下面代码洞"待确认"等旧结论都以此为准）。
+  → 后续：① 进对局验证 `hits=N`（Houdini 执行运行时补丁）+ peer-kill 不崩；② 用本库写**线同步 handler（C 版）**。
+
 ### ⚠️ 前置发现（2026-10-10）：**没有可用的 code cave**
 - 可执行 section 仅 `.plt`(4040B) 与 `.text`(2.87MB)；扫 `.text`/`.plt` 的零区：**`.text` 只有一个 15B 零区
   `0x3E58F8`，但它是字面量池**（有 2 处 DataRef `0x3e550c`/`0x3e551c`，末尾 `0x80000000`）→ 不可占用；
