@@ -35,6 +35,10 @@
 ▸ 2026-10-10（夜·补）`fa9bf16`：库的标记文件路径改为**按包名动态拼**（`/proc/self/cmdline` → `/data/user/0/<包名>/files/re0hook.log`）
   → 官方/B站双包通用（此前写死 bop，bili 包只能看 logcat）；重编 `libre0hook.so`（md5 `190ba220…`）并重打两包装机 ✓。
 
+▸ 2026-10-10（夜·补2）`ef82ad7`：`logcat -s re0hook` 现在**每 3s 无条件**一条心跳
+  `hb #n hits=N null-skips=M guard=ok`（心跳=线程活着、`guard`=补丁在位；线程名 `re0hook-hb`）；
+  **进对局后 `hits` 增长** = Houdini 执行运行时补丁的最终验证（这是唯一还欠的实测）。
+
 ### ⚠️ 前置发现（2026-10-10）：**没有可用的 code cave**
 - 可执行 section 仅 `.plt`(4040B) 与 `.text`(2.87MB)；扫 `.text`/`.plt` 的零区：**`.text` 只有一个 15B 零区
   `0x3E58F8`，但它是字面量池**（有 2 处 DataRef `0x3e550c`/`0x3e551c`，末尾 `0x80000000`）→ 不可占用；

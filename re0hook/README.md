@@ -49,7 +49,9 @@ ldr.w r2,[r0,#0x124]        ; 原指令
 b     bump_hits             ; hits++ → b.w 0x33E564（原路径）
 null_path:                  ; skips++ → b.w 0x33E57C（跳过击杀）
 ```
-构造器另起线程每 3 秒把计数打到 logcat：`adb logcat -s re0hook`（**`hits=` 出现 = 运行时补丁真的被执行**）。
+构造器另起线程**每 3 秒无条件**打一条心跳到 logcat（`adb logcat -s re0hook`）：
+`hb #n hits=N null-skips=M guard=ok` —— 心跳=线程活着；`guard=ok`=补丁仍在该地址（若被还原会报 `REVERTED!`）；
+**`hits` 变化 = 运行时补丁真的被执行**（Houdini 执行了运行时写入的 trampoline）。线程名 `re0hook-hb`。
 
 ## 5. 构建 / 部署 / 验证
 ```bat

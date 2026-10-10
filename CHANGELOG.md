@@ -3,6 +3,17 @@
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 > 长期待办见独立 `TODO.md`。
 
+## 2026-10-10（夜·补2）— re0hook 心跳日志（`ef82ad7`）
+
+- 用户反馈：`adb logcat -s re0hook` 只有启动三行（parent/loaded/guard installed），看不到"每 3 秒计数" ——
+  原实现是"**计数变化才打**"，没进对局、计数为 0 时一直静默，无法确认线程是否活着。
+- 改（`ef82ad7`）：watcher 改为**真·每 3 秒无条件**打 `hb #n hits=N null-skips=M guard=ok|REVERTED!`
+  （心跳=线程活着；`guard` 检查=补丁是否仍在原位，被还原会报 `REVERTED!`）；线程命名 `re0hook-hb`
+  （`/proc/<pid>/task/<tid>/comm` 可直接看到）；计数变化才落标记文件（避免刷屏）。
+  顺带修：注释里 `/proc/<pid>/task/*/comm` 的 `*/` 会**提前闭合注释**（经典坑）导致编译错。
+- 重编 `libre0hook.so`（md5 `758f8ae5bae4253fc861375d3930ad47`）→ 重打两包 → 装机实测：
+  `hb #0..#5 ... guard=ok` 每 3s 一条 ✓、线程名可见 ✓。**进对局后 `hits` 增长即最终验证。**
+
 ## 2026-10-10（夜·补）— re0hook 标记文件路径**按包名动态化**（`fa9bf16`）
 
 - `re0hook.c` 的 `MARKER_PATH` 不再写死 `com.shandagames.bop`：改为读 `/proc/self/cmdline` 首段（= 当前进程包名）拼
