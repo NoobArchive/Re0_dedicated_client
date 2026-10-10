@@ -39,6 +39,10 @@
   `hb #n hits=N null-skips=M guard=ok`（心跳=线程活着、`guard`=补丁在位；线程名 `re0hook-hb`）；
   **进对局后 `hits` 增长** = Houdini 执行运行时补丁的最终验证（这是唯一还欠的实测）。
 
+▸ 2026-10-10（夜·补3）`c4578df`：**★实机验证通过** —— 游玩中打出 `hits=1 null-skips=0 guard=ok`
+  ⇒ **Houdini 确实执行了运行时写入的 trampoline**（DT_NEEDED+C 库+运行时改写这条机制成立，**不必**退回静态穴 hook；
+  线同步 handler 可直接用本库 C 环境）。同时按用户要求把日志改回**只在变化时输出**（3s 检查线程保留、默认静默）。
+
 ### ⚠️ 前置发现（2026-10-10）：**没有可用的 code cave**
 - 可执行 section 仅 `.plt`(4040B) 与 `.text`(2.87MB)；扫 `.text`/`.plt` 的零区：**`.text` 只有一个 15B 零区
   `0x3E58F8`，但它是字面量池**（有 2 处 DataRef `0x3e550c`/`0x3e551c`，末尾 `0x80000000`）→ 不可占用；
