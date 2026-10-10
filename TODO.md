@@ -87,6 +87,13 @@
 - handler：按 `objectID` 取玩家 → `manor->CreateManorLine(player)` → 对每个线格 `AddUnit` → `SetCurLine`。
   服务端在重连/迟到**只发给本人**下发线格；**清线**方案另设计（线被消费/切断时撤格）。
 - 顺序建议：**先 (a)（小、稳、直接消崩），再 (b)**。
+- ▸ 2026-10-10 深夜（本轮起手线同步）：**客户端侧逆向完成**（详见 `docs/__next-session/NEXT-SESSION-13.md` §1）：
+  `SetCurLine` 仅一条 `str.w r1,[r0,#0x168]`；`CreateManorLine(manor,player)` = `new(0x2C)` + ctor `0x392AE0`；
+  线对象 vptr = `*(GOT@0x558650)+8`（vtable `0x54A970`）；**AddUnit 客户端实现 = `0x392CE4`**（先 `bl 0x38EEE2(line+0x14, unit+0xC)`，
+  再尾调基类 `0x33E38A`）；单元结构 `x@+0xC / y@+0xE` 与领地钩子一致；派发表 `GetMsgFunction@0x3889C4` = vector
+  （**20B/项、按 id 稠密注册且断言 `size==id`**）→ 新 id 需在注册完后追加/改写。
+  **待做**：① objectID→`CPlayer*` 查表；② 派发表调用约定（可用"hook `#17` handler `0x3883A4` 打印入参"真机确认）；
+  ③ 按 13 §2 写 C handler（注册 `#0x40` → `CreateManorLine`/`AddUnit`/`SetCurLine`）+ 服务端入局/重连下发线格。
 
 ## 2026-10-09
 
