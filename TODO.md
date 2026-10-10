@@ -95,6 +95,14 @@
   **待做**：① objectID→`CPlayer*` 查表；② 派发表调用约定（可用"hook `#17` handler `0x3883A4` 打印入参"真机确认）；
   ③ 按 13 §2 写 C handler（注册 `#0x40` → `CreateManorLine`/`AddUnit`/`SetCurLine`）+ 服务端入局/重连下发线格。
 
+▸ 2026-10-10（深夜·续）**★A2 不需要了（服务端即可）**：逆向发现 **`#1` 的 manor 条目本来就有"线段"**
+  （`SetCurLine@0x394EDC` 的**唯一**调用点 `0x389318` 就在 `#1 AnswerJoinRoomSucceed` handler(`0x388C50`) 的条目循环
+  `0x389142` 里；条目 = `[u16 oid][u8 a][u8 b][u8 hasLine][u16 nCells] + nCells×(x,y,val)`，
+  链 = `GetPlayerByObjectID(0x3365C4)` → `CreateManorLine(0x33DEC4)` → `line->vt[+0x14]` → `SetCurLine`）。
+  **根因** = 服务端把 `TEAM_COLORS[idx]` 填在 **`hasLine`** 位且 nCells=0 → 客户端每坑位 `SetCurLine(NULL)` **清线**。
+  修 = **纯服务端**：`build_manor_entries(line_cells)` 发 `hasLine=1 + sess.trail`（server `775345c`；自测 case43）。
+  → 本目录 re0hook 的 `#0x40` handler 方案**降级为兜底**（暂不做）；若 `#1` 路子实测不理想再启用。
+
 ## 2026-10-09
 
 - [x] **对战表情商城"使用"本地同步**（overlay `ui_battleface/CWndBattleFaceItem.lua`）+ 等长回封打包
