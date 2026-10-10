@@ -134,21 +134,24 @@ static void *watch_thread(void *arg) {
     volatile uint32_t *hits = (volatile uint32_t *)(g_parent + RE0_HITS_OFF);
     volatile uint32_t *skips = (volatile uint32_t *)(g_parent + RE0_SKIPS_OFF);
     const unsigned char *guard = (const unsigned char *)(g_parent + RE0_GUARD_OFF);
-    uint32_t lh = 0, ls = 0, seq = 0;
+    uint32_t lh = 0, ls = 0;
+    int lok = 1;
     for (;;) {
         sleep(3);
         uint32_t h = *hits, s = *skips;
         int ok = (guard[0] == re0_branch[0] && guard[1] == re0_branch[1] &&
                   guard[2] == re0_branch[2] && guard[3] == re0_branch[3]);
-        /* 真·心跳（2026-10-10 用户口径）：**每 3s 无条件打一条** —— 一眼看出线程活着、补丁在位、计数多少；
-           `hits` 变化即证明 Houdini 执行了运行时写入的 trampoline。 */
-        LOGI("hb #%u hits=%u null-skips=%u guard=%s", seq++, h, s, ok ? "ok" : "REVERTED!");
-        if (h != lh || s != ls || !ok) {          /* 计数变化/补丁异常才落标记文件（避免文件刷屏） */
+        /* 只在**计数变化**或**补丁状态变化**时输出/落盘（用户口径 2026-10-10 晚：默认静默，避免刷屏；
+           先前"每 3s 无条件心跳"只是为了一次性确认线程活着，已验证完毕）。
+           `hits` 增长 = Houdini 执行了运行时写入的 trampoline（2026-10-10 实测命中 hits=1 ✓）。 */
+        if (h != lh || s != ls || ok != lok) {
             char buf[128];
             snprintf(buf, sizeof(buf), "hits=%u null-skips=%u guard=%s", h, s, ok ? "ok" : "REVERTED!");
+            LOGI("%s", buf);
             marker(buf);
             lh = h;
             ls = s;
+            lok = ok;
         }
     }
     return NULL;
