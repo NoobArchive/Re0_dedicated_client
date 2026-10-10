@@ -10,6 +10,15 @@
 > 服务端侧所有"零补丁"办法已试尽：A1 / A1' 用 `#4` 回放轨迹**不能**重建远程线（`#4` 只移动角色，"线"另有状态）。
 > 因此轨迹线同步只能在**客户端注入**。本节与 `Re0_dedicated_server/TODO.md` 同步记录。
 
+▸ 2026-10-10 进展：`Re0_dedicated_client/re0hook/` 已建（`re0hook.c`/`build.bat`/`README.md`），NDK r30 编译通过
+（`ELF32 / EM_ARM / ET_DYN` = armeabi-v7a）。**注入阻塞**：`libShellClient.so` 的 `.dynstr` 尾仅 **1B**、
+`.dynamic` 尾仅 **4B** → **无法追加 `DT_NEEDED`**；且 9 个既有依赖**全在用**（`libandroid.so` 的
+`AInputQueue*/ANativeWindow*/AConfiguration*` 等都被 import）→ **也不能"改名顶替"**。
+→ **下一步择一**：
+ ① **ELF 手术**：扩 `.dynamic` 所在 LOAD / 把 `libre0hook.so` 名字写进 `.dynstr`（并改 `DT_STRSZ`）→ 追加一条 `DT_NEEDED`；
+ ② **改 DEX**（更省）：在 app 早期类的静态初始化里 `System.loadLibrary("re0hook")`；库内**起线程轮询**等
+   `libShellClient` 出现（`dl_iterate_phdr`/`/proc/self/maps`）再打补丁 —— **免 ELF 手术**、可行度高（推荐先试 ②）。
+
 ### ⚠️ 前置发现（2026-10-10）：**没有可用的 code cave**
 - 可执行 section 仅 `.plt`(4040B) 与 `.text`(2.87MB)；扫 `.text`/`.plt` 的零区：**`.text` 只有一个 15B 零区
   `0x3E58F8`，但它是字面量池**（有 2 处 DataRef `0x3e550c`/`0x3e551c`，末尾 `0x80000000`）→ 不可占用；

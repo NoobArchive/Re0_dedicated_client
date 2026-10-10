@@ -3,6 +3,16 @@
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 > 长期待办见独立 `TODO.md`。
 
+## 2026-10-10 — re0hook 注入库（运行时补丁）工程落地 + 编译通过（`re0hook/`）
+
+- 目的：`libShellClient.so` **没有可执行 code cave**（`.text` 唯一 15B 零区是字面池）→ 改走"**注入独立库、
+  在其构造函数里运行时打补丁**"。新增 `re0hook/{re0hook.c,build.bat,README.md}`：构造函数 `dl_iterate_phdr` 找基址 →
+  **就近 mmap RWX** 放 trampoline → 把目标指令改成 `B.W tramp`。首个补丁 = `CManor::AddManorUnit` peer-kill
+  **空 owner 守卫**（治 `fault 0x124`）。
+- NDK **r30** 编译通过：产物 `libre0hook.so` = `ELF32 / LE / ET_DYN / EM_ARM`（= armeabi-v7a）✓。**尚未注入**
+  （阻塞见 `TODO.md`：`DT_NEEDED` 无处可加）。
+- 顺便修：`build.bat` 必须**纯 ASCII**（中文注释会被 cmd 按 GBK 解析炸掉）。
+
 ## 2026-10-09 — 对战表情：商城"使用"本地同步（overlay）+ 回封打包（`re0_1.3.3_face{,_bili}.apk`）
 - `overlay/lua/misc/ShellClientLua/ui_battleface/CWndBattleFaceItem.lua`：原版 `OnClickUse` 只发
   `CUseBattleFace`、**不更新本地 PlayerDB** → 勾选/`IsUsing` 不即时变化。
