@@ -36,12 +36,29 @@
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
 
 #define PARENT_SUBSTR "libShellClient.so"
-#define MARKER_PATH "/data/user/0/com.shandagames.bop/files/re0hook.log"
 
 static uintptr_t g_parent = 0;
 
 static void marker(const char *line) {
-    int fd = open(MARKER_PATH, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    /* 标记文件路径按**当前进程包名**拼（`/proc/self/cmdline` 首段 = 包名）——
+       bop 与 bop.bilibili 双包通用；拿不到包名就只打 logcat（不写文件）。 */
+    static char s_path[128];
+    if (!s_path[0]) {
+        char pkg[64] = {0};
+        int fd = open("/proc/self/cmdline", O_RDONLY);
+        if (fd >= 0) {
+            ssize_t n = read(fd, pkg, sizeof(pkg) - 1);
+            close(fd);
+            if (n > 0) {
+                pkg[n] = 0;
+                snprintf(s_path, sizeof(s_path), "/data/user/0/%s/files/re0hook.log", pkg);
+            }
+        }
+        if (!s_path[0]) {
+            return;
+        }
+    }
+    int fd = open(s_path, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd >= 0) {
         write(fd, line, strlen(line));
         write(fd, "\n", 1);
