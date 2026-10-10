@@ -5,6 +5,44 @@
 
 ---
 
+## 2026-10-10 —— A2（轨迹线同步）+ `fault 0x124` 空指针守卫（客户端 native 补丁，待开工）
+
+> 服务端侧所有"零补丁"办法已试尽：A1 / A1' 用 `#4` 回放轨迹**不能**重建远程线（`#4` 只移动角色，"线"另有状态）。
+> 因此轨迹线同步只能在**客户端注入**。本节与 `Re0_dedicated_server/TODO.md` 同步记录。
+
+### (a) `fault 0x124` 守卫（优先级最高；圈地/重连会硬崩）
+- 现场：tombstone t23/t25/t28/t29 均 `fault addr 0x124`、`esi=3` → `CManor::AddManorUnit` 的 peer-kill 分支：
+  ```
+  0x33E554  LDR R3,[R0] / LDR R3,[R3,#8] / BLX R3   ; R0 = peer 旗的 owner 玩家（可为 NULL）
+  0x33E55A  LDR  R1,[R5,#0x50]                        ; v26
+  0x33E55C  LDR.W R3,[R1,#0x124]
+  0x33E560  LDR.W R2,[R0,#0x124]   ; ← R0=0 → fault 0x124
+  0x33E564  MOV R8,R0 ; CMP R2,R3 ; BEQ loc_33E57C ; （击杀） ; loc_33E57C: ADDS R7,#1 ; B 0x33E46C
+  ```
+- 补丁：`0x33E55C`(4B) → `B.W <cave>`；cave 写（**候选 cave：782B 零区 @ 文件偏移 `0x14AA4E`，可执行段**）：
+  ```
+  LDR.W R3,[R1,#0x124]     ; 原指令
+  CMP   R0,#0
+  BEQ   skip
+  LDR.W R2,[R0,#0x124]     ; 原指令
+  B     loc_33E564         ; 0x33E564 继续
+  skip:
+  B     loc_33E57C         ; 0x33E57C 跳过击杀
+  ```
+- 流程：`mt_apk_workspace_open` → `mt_apk_session_create` → `mt_apk_native_patch_instructions`
+  （`file_offset` = IDA 地址）→ `mt_apk_build` → `adb shell pm install -r <设备路径>` + **清缓存**。
+- ⚠ 动手前先 `mt_apk_native_map_address`/`native_inspect` 确认 `0x14AA4E` 是**被加载的可执行 file-backed 映射**。
+
+### (b) A2 线同步
+- 已知：线对象 = `CManorClient::CreateManorLine@0x392B04` → `new CManorLineClient(0x2C)`；加格 = `CManorLine::AddUnit`；
+  挂到玩家 = `CPlayerClient::SetCurLine@0x394EDC`（玩家"当前线"字段 `+360`、绑旗字段 `+292`）。
+- 注入：`CGameConnToField::RegisterMsgCmd@0x389844` 运行时构建派发表（`vector<CMsgFunction>`，项 **20B/id**，
+  索引 = 消息 id（**u8**）：`{+0 CheckMsg, +4 OnMsgCommand, +12 size, +16 name}`）。需 **hook RegisterMsgCmd**
+  追加一条新 id（如 `#0x40 LineSync`）的 handler（手写 ARM）。
+- handler：按 `objectID` 取玩家 → `manor->CreateManorLine(player)` → 对每个线格 `AddUnit` → `SetCurLine`。
+  服务端在重连/迟到**只发给本人**下发线格；**清线**方案另设计（线被消费/切断时撤格）。
+- 顺序建议：**先 (a)（小、稳、直接消崩），再 (b)**。
+
 ## 2026-10-09
 
 - [x] **对战表情商城"使用"本地同步**（overlay `ui_battleface/CWndBattleFaceItem.lua`）+ 等长回封打包
