@@ -159,6 +159,16 @@ static void patch_guard(void) {
 #define LINE_SYNC_VAL     3              /* 线格 valuation（IDA：线=3；OnAddUnit 只对 <=3 计分） */
 #define LINE_SYNC_W       120            /* 地图格宽（`GetLineUnit` 内部按 scene 宽高裁剪，越界会被裁到边上） */
 #define LINE_SYNC_H       120
+/* ---- #13 RE0 ClearManor：清"已销毁旗"残留的格子（治幽灵领地，2026-10-11） ----
+   背景（IDA 铁证）：`#3(killerID==0)` 走 `CGameScene::RemoveObject` + `CManor::RemovePlayer` →
+   玩家集合空 → `~CManor`（`0x33E9C8`）**只清两棵 Rb 树 + 自身解链，从不遍历自身 unit 清格** ⇒
+   旗销毁后格子仍在场景网格里永久渲染 = **幽灵领地**（同队/同 index ⇒ 同色，却是另一个旗对象 ⇒
+   不属于你、也引不出线）。可用的清格原语 = `CManor::RemoveUnit`@`0x33E2DC`（更新网格+移除+计分回退），
+   但它只被 `AddManorUnit` 在"格子换主"时调用，**没有任何消息会触发** ⇒ 这里补一条。
+   消息：`[13][u32 manorID]`；handler 遍历整张网格，把 **owner(`unit+8`) 的 manorID 等于该值** 的格子逐个清掉。
+   服务端在 `clear_manor_cells()` 里发（死亡/出局/换旗前），**必须早于** `#3(v,0)` 销毁旗。 */
+#define CLEAR_ID          13
+#define OFF_REMOVEUNIT    0x0033E2DCUL   /* CManor::RemoveUnit(CManorUnit*) */
 
 typedef void *(*re0_fn_inst_t)(void);
 typedef void *(*re0_fn_getchar_t)(void *scene, unsigned oid);
@@ -176,6 +186,7 @@ typedef void *(*re0_fn_setcurline_t)(void *player, void *line);
 #define PARENT_FN(off)  ((void *)((uintptr_t)(g_parent + (off)) | 1u))
 
 static unsigned g_line_sync_applied = 0;
+static unsigned g_clear_applied = 0;
 
 /* 粗校验：**vptr** 是否落在父库映射区间内（vtable 在 .so 的 rodata/data.rel.ro）。
    ⚠️ 实体对象（scene/player/manor）本身是**堆**对象，地址不在父库区间 —— 2026-10-11 实测踩坑：
@@ -307,29 +318,88 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
     }
 }
 
-/* 把 #24 槽位填上（等注册完成：vector 有 >= 31 项、且 id 1 的 handler 已写）。 */
-static void install_line_sync(void) {
+/* `#13 ClearManor` 的校验：定长 5 字节。 */
+static unsigned re0_clear_check(void *conn, const unsigned char *buf, unsigned len) {
+    (void)conn;
+    if (!buf || len < 5)
+        return 0;
+    return 5;
+}
+
+/* 负载：把 owner 为指定 manorID 的格子逐个 `CManor::RemoveUnit` 清掉（治幽灵领地）。 */
+static void re0_clear_manor(void *conn, const unsigned char *buf, unsigned len) {
+    (void)conn;
+    if (!g_parent || !buf || len < 5)
+        return;
+    unsigned mid = (unsigned)buf[1] | ((unsigned)buf[2] << 8) | ((unsigned)buf[3] << 16) |
+                   ((unsigned)buf[4] << 24);
+    re0_fn_inst_t app_inst = (re0_fn_inst_t)PARENT_FN(OFF_APP_INST);
+    void **app = (void **)app_inst();
+    if (!app)
+        return;
+    void *scene = *(void **)((char *)app + OFF_APP_SCENE);
+    if (!scene)
+        return;
+    re0_fn_getunit_t  get_munit = (re0_fn_getunit_t)PARENT_FN(OFF_GETMANORUNIT);
+    re0_fn_addunit_t  rm_unit   = (re0_fn_addunit_t)PARENT_FN(OFF_REMOVEUNIT);  /* (manor, unit) → 忽略第3参 */
+
+    unsigned cleared = 0;
+    for (unsigned y = 0; y < LINE_SYNC_H; ++y) {
+        for (unsigned x = 0; x < LINE_SYNC_W; ++x) {
+            void *u = get_munit(scene, x | (y << 16));      /* ★x 低16/y 高16 */
+            if (!u)
+                continue;
+            void *owner = *(void **)((char *)u + 8);        /* CManorUnit+8 = 所属旗（0=无主） */
+            if (!owner || !re0_ptr_ok(*(void **)owner))
+                continue;
+            void **vt = *(void ***)owner;
+            unsigned (*get_id)(void *) = (unsigned (*)(void *))((uintptr_t)vt[3] | 1u);  /* 虚表+12 = 旗 id */
+            if (get_id(owner) != mid)
+                continue;
+            rm_unit(owner, u, 0);
+            ++cleared;
+        }
+    }
+    g_clear_applied += cleared;
+    {
+        char lbuf[128];
+        snprintf(lbuf, sizeof(lbuf), "clear-manor: id=%u cleared=%u (total=%u)", mid, cleared,
+                 g_clear_applied);
+        LOGI("%s", lbuf);
+        marker(lbuf);
+    }
+}
+
+/* 把自定义槽位填上（等原生注册完成：vector 有 >= 31 项、且 id 1 的 handler 已写）。
+   只**原地填槽**、不 push_back（不 realloc），避开与派发线程的竞态。 */
+static void install_handlers(void) {
     unsigned *vec = (unsigned *)(g_parent + OFF_DISPATCH_VEC);
     unsigned *begin = (unsigned *)vec[0];
     unsigned *end = (unsigned *)vec[1];
     if (!begin || !end)
         return;
     unsigned count = (unsigned)(((char *)end - (char *)begin) / DISPATCH_ENTRY_SZ);
-    if (count <= LINE_SYNC_ID)
-        return;
     unsigned *e1 = (unsigned *)((char *)begin + 1 * DISPATCH_ENTRY_SZ);
     if (!e1[1])                          /* 注册还没跑到 → 下一轮再看 */
         return;
-    unsigned *e = (unsigned *)((char *)begin + LINE_SYNC_ID * DISPATCH_ENTRY_SZ);
-    if (e[1] == (unsigned)(uintptr_t)re0_line_sync)
-        return;                          /* 已装 */
-    e[0] = (unsigned)(uintptr_t)re0_line_check;
-    e[1] = (unsigned)(uintptr_t)re0_line_sync;
-    e[2] = 0;
-    e[3] = 2;                            /* 最小长度（真长由 CheckMsg 计算） */
-    e[4] = (unsigned)(uintptr_t)"RE0LineSync";
-    LOGI("line-sync installed: slot=%d count=%u", LINE_SYNC_ID, count);
-    marker("line-sync installed");
+    struct { unsigned id; void *chk; void *h; unsigned minlen; const char *name; } tbl[] = {
+        { LINE_SYNC_ID, (void *)re0_line_check,  (void *)re0_line_sync,  2, "RE0LineSync" },
+        { CLEAR_ID,     (void *)re0_clear_check, (void *)re0_clear_manor, 5, "RE0ClearManor" },
+    };
+    for (unsigned i = 0; i < sizeof(tbl) / sizeof(tbl[0]); ++i) {
+        if (count <= tbl[i].id)
+            continue;
+        unsigned *e = (unsigned *)((char *)begin + tbl[i].id * DISPATCH_ENTRY_SZ);
+        if (e[1] == (unsigned)(uintptr_t)tbl[i].h)
+            continue;                    /* 已装（幂等） */
+        e[0] = (unsigned)(uintptr_t)tbl[i].chk;
+        e[1] = (unsigned)(uintptr_t)tbl[i].h;
+        e[2] = 0;
+        e[3] = tbl[i].minlen;
+        e[4] = (unsigned)(uintptr_t)tbl[i].name;
+        LOGI("handler installed: slot=%u %s (count=%u)", tbl[i].id, tbl[i].name, count);
+        marker(tbl[i].name);
+    }
 }
 
 static void *watch_thread(void *arg) {
@@ -342,7 +412,7 @@ static void *watch_thread(void *arg) {
     int lok = 1;
     for (;;) {
         sleep(3);
-        install_line_sync();             /* 等原生注册完成后填 #24 槽（幂等，装过就走） */
+        install_handlers();              /* 等原生注册完成后填自定义槽（幂等，装过就走） */
         uint32_t h = *hits, s = *skips;
         int ok = (guard[0] == re0_branch[0] && guard[1] == re0_branch[1] &&
                   guard[2] == re0_branch[2] && guard[3] == re0_branch[3]);
