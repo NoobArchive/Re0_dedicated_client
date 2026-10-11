@@ -314,6 +314,7 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
            理想修法是去重，这里先按"以网格为准"重新绑定。 */
         {
             unsigned same = 0, sameid = 0, otherid = 0, oid1 = 0, ocol1 = 0;
+            unsigned _mig = 0;                 /* ★本轮"过户"计数（上限 1200/条，防 ANR） */
             void *gmanor = 0;
             void *gdead = 0;      /* ★同 id 且**已销毁**的另一面旗（它的格是残留，待清） */
             unsigned lmid0 = manor ? mid_of(manor) : 0xFFFFFFFFu;
@@ -328,11 +329,15 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                     if (go == manor)
                         ++same;
                     else if (mid_of(go) == lmid0) {
-                        if (*(unsigned char *)((char *)go + 20) == 0) {   /* 活旗(CheckDestroy==0) */
-                            if (!gmanor)
-                                gmanor = go;
-                        } else if (!gdead) {                             /* 已销毁 ⇒ 记下待清 */
-                            gdead = go;
+                        /* ★归属统一（2026-10-11 定稿）：同 id 的另一面旗 X（无论活/死）的格，
+                           一律**过户到官方旗 Y**（= 场景表里那面 = `player+292` 那面）。
+                           `CManorClient::AddManorUnit`(vt+28) 内部会先把格从旧旗摘除(RemoveUnit)再入 Y，
+                           并自动 `InvalideManorEntity` + `SetParentChangedTime`(父旗颜色) ✓。
+                           ⇒ "能拖/不能拖"的分裂、颜色不一致、幽灵块一起消除。上限 1200 格/条。 */
+                        if (manor && _mig < 1200) {
+                            (*(void (**)(void *, int, int, int, int))(*(void **)manor + 28))(
+                                manor, (int)xx, (int)yy, *(unsigned char *)((char *)gu + 19), 0);
+                            ++_mig;
                         }
                         ++sameid;
                     } else {
@@ -357,7 +362,7 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                 unsigned _xflag = gmanor ? *(unsigned char *)((char *)gmanor + 20) : 0xFF;
                 /* ★`CManor::CheckDestroy()` = `manor+20`（IDA 0x33DFBE，单字节标志；`~CManor` 会置 1）：
                    **0=活旗**（可安全只读重绑）；**非 0=已销毁**（它的格是残留 ⇒ 交给下面的清格分支）。 */
-                if (_xflag == 0 && gmanor && gmanor != manor && player) {
+                if (0 && _xflag == 0 && gmanor && gmanor != manor && player) {
                     /* ★活旗(flag==0)才可以安全写：把"拥有格子的旗 X"的颜色字节(`manor+21`)与表里的 Y 对齐
                        —— 治"重连后领地变色"（格子/线取自 X，而 `#1` 的设色只作用到 Y）。
                        死旗一律不写（上次就是这么踩到野指针 → tombstone fault 0x15）。 */
