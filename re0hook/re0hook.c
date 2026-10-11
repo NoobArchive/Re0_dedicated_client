@@ -452,6 +452,13 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                 LOGI("%s", sb);
                 marker(sb);
             }
+            /* ★过户完成后**刷新显示**（2026-10-11）：归属/颜色都改对了，但 HUD 的领地% 与排行榜是
+               "按需计算"的 ⇒ 过户发生在它们计算之后 ⇒ 必须主动刷新一次，否则 HUD 仍显示 0%/旧值。
+               `CGameSceneClient::UpdateRank()`(0x38EDD0) = 客户端自己的"刷新分数/排名"入口 ✓ */
+            if (_mig) {
+                ((void (*)(void *))PARENT_FN(0x0038EDD0UL))(scene);
+                LOGI("ownchk: migrated=%u -> UpdateRank() called", _mig);
+            }
             if (!diag[0]) {
                 snprintf(diag, sizeof(diag),
                          "diag oid=%u nc=%u why=%d line(id=%u,col=%u) grid{same=%u sameid=%u other=%u o1=(%u,%u)} rebind=%u u0=%p c0=(%u,%u)",
