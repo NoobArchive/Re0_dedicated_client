@@ -91,6 +91,20 @@
   下一步：在 join/顶替路径上对**被顶替的 AI 坑位**调 `clear_manor_cells()`（会顺带下发 `#13` 清客户端），
   并确认 `create_initial_territory()` 之前是否漏清（现在 `create_initial_territory()` 内部只清**自己的** `manor_index`）。
 
+## 2026-10-11（22:30）— ⚠️ "错误初始色"两条假设被推翻（需新探针）
+
+- ❌ **"顶替 AI 时没清它的领地"假设不成立**：`_takeover` 分支（`field_server.py` 2317-2359）随后走
+  `create_initial_territory(team, …)`，而它**内部第一件事就是 `clear_manor_cells(manor_index)`**
+  （现还会下发 `#13` 清客户端）⇒ 该 AI 的领地格在服务端/客户端都应被清掉。
+- ❌ **"FFA 一人一色"假设不成立**：`self.manor_index = team = SLOT_TEAM[oid]` ⇒ **限时赛 manor 索引仅 {0,1,2}**，
+  ⇒ `_manor_color(idx)` 的 `SLOT_TEAM` 映射与 `TEAM_COLORS[idx]` **完全等价** ⇒ `446a5a7` 那次改动是
+  **no-op**（无回归、但也没修到问题）。⭐ 这也意味着"错误初始色"**不是取色函数**的问题。
+- ✅ 需要新探针（服务端，join 时一行日志）：`mode/oid/manor_index/manor_id/_manor_color(idx)/TEAM_COLORS[idx]`
+  ⇒ 用户复现"哪块颜色错、那块属于谁"时能直接对照。
+- 观察到的规律（用户）："错误初始领地颜色"与**初始生成时要替换的 AI 刷新位置**相关 —— 结合上面两条被推翻，
+  更可能是**客户端侧**：那块格子的 owner 旗是**按另一个索引/另一面旗**建的（例如 `#17` 携带的 manor_id 与
+  网格 nibble 指向的 entry 不一致），需靠探针 + `#24` 的 `line/grid` 判定坐实。
+
 ## 2026-10-11（21:30）— ★S2 结论 + `deaa192` 重绑的**危险性**（IDA 实证）
 
 - **S2 不可行/不需要**：`CGameScene::AddManor` @ **`0x338FEC`**（= `#17` 入口，CGameScene vt **+252**，
