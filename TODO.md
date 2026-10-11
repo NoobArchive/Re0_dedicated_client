@@ -36,6 +36,32 @@
      - (c) 若 1 证明是"销毁顺序"问题 → 改服务端 `#3` 的**发法/顺序**（例如先 destroy 再单独发 Die，或改成两队两段不同 id 的旗）。
   3. 复现判据：重生后，**旧位置**的格子应消失（而不是变成同色异旗）。
 
+### ▸ 2026-10-11（15:50）IDA 查证结论：**旗销毁时"没人清格子"**（根因确认）
+
+反编译（`libShellClient.so`）：
+- **`#3` handler** `OnMsgCommand<CF2C_NotifyPlayerDestroy>` @ `0x388330`：
+  - `killerID==0` 分支 = **先 `(*(scene->vt+232))(scene, player)` → `0x337EE2` = `CGameScene::RemoveObject`**
+    （只做：角色虚表+28、`ResetSpeed`、**从 scene 的 id→角色 Rb 树里摘掉**、`UnRegisterMoveCharacter`）
+    **再读 `*(player+292)` 取旗 → `CManor::RemovePlayer(旗, player)`**。顺序上 `+292` 仍在（`RemoveObject` 不释放对象）✓。
+- **`CManor::RemovePlayer` @ `0x33E90E`** → `RemoveLinesByPlayer`（只清**线**）→ 从"玩家集合"摘除该玩家 →
+  集合空则 `vtable[6]` = **`~CManor`（`0x33E9C8`，D0 删除）**。
+- **`~CManor` @ `0x33E9C8`**：只 `_M_erase` 两棵 Rb 树（线/玩家）+ `~(CManorNode)`（把自身从链表摘掉）。
+  **★完全没有任何"遍历自身 unit 并清格"的动作**；`CManorNode::~CManorNode` @ `0x33E60C` 也只是
+  `TGammaList<CManorUnit>::CGammaListNode::Remove`（解链）。
+- ⇒ **旗对象被销毁时，它的格子仍留在场景网格里 → 永久渲染 → 幽灵**（同队/同 index ⇒ 同色；
+  但已换新旗对象 ⇒ "不属于你、也引不出线"）。**根因就是这条**，不是服务端时序（已排除）。
+- 可用的"清格原语" = **`CManor::RemoveUnit` @ `0x33E2DC`**（`UpdateIdleGrid` + `CManorUnit::Remove`(+8=0) + 旗计数--），
+  它目前**只**被 `CManor::AddManorUnit` 在"格子换主"时调用 —— 没有消息会触发它。
+
+**候选修法（按推荐度）**
+- (A) **客户端 re0hook**：hook `CManor::~CManor`（`0x33E9C8`）**入口**，遍历该旗的 unit 逐个调
+  `CManor::RemoveUnit`（需要理清旗的 unit 链表遍历方式：`CManorNode::PushBack`(`0x33E36A`) 维护
+  `unit+0/+4/+8` 与旗侧 head/tail；也可用旗的计数 `旗+0x68` 兜底）。→ 最干净，且**服务端不用改**。
+- (B) 服务端侧：重生前**快照旧旗格**，用某种"清格"手段覆盖 —— 目前**协议里没有**这种消息（`#17` 只能加/扩展），
+  除非走 (A) 让客户端补一个"按 id 清格"的 `#24`-式自定义消息。
+- (C) 先不改协议，重生时把旧区域**用新旗重画**（格子变回自己的）—— 与"死亡=领地消除"的用户规格冲突，
+  且会让玩家白得领地/分数，**不推荐**。
+
 ## ⚠️ 教训（`c020094`）：注入库里用**函数指针**调父库代码必须置 Thumb 位
 
 - 父库 `libShellClient.so` 全是 Thumb；C 里 `(fn_t)(base + off)` 调 **偶数地址** → CPU 按 ARM 译码 →
