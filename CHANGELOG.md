@@ -3,6 +3,21 @@
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 > 长期待办见独立 `TODO.md`。
 
+## 2026-10-11（16:10）— ★治**幽灵领地**：新增 `#13 ClearManor`（`e31d4f0` / server `10612af`）
+
+- **根因（IDA 铁证，详见 `TODO.md`）**：`#3(killerID==0)` → `CGameScene::RemoveObject`(`0x337EE2`, 只摘角色)
+  → `CManor::RemovePlayer`(`0x33E90E`) → `~CManor`(`0x33E9C8`) —— **只清两棵 Rb 树 + 自身解链，
+  从不遍历自身 unit 清格** ⇒ 旗销毁后格子永久留在场景网格里 = 幽灵（同队/同 index ⇒ 同色，却是另一个旗对象
+  ⇒ 不属于你、也引不出线）。
+- **修**：服务端 `clear_manor_cells()` 清 TERRITORY 的同时广播 **`#13 ClearManor` `[13][u32 manorID]`**
+  （用**当前活旗 id**，且在 `manor_live.pop()` **之前**、`#3(v,0)` **之前**）；
+  客户端 re0hook 新 handler 遍历整张网格，把 `CManorUnit+8`(所属旗) 的 `vtable+12`(旗 id) == 该值的格子
+  逐个 `CManor::RemoveUnit`(`0x33E2DC`)（含网格更新 + `OnRemoveUnit` 计分回退）。
+- 与 `#24` 共用 `install_handlers()`：**原地填 13/24 两个空槽**、不 realloc。库 12372B / md5 `8A207B73`。
+- 重封 bop+bili 双包并安装；Field 已重启（PID 14216）。
+- **复测判据**：死亡/出局后**旧位置的格子应消失**；日志 `adb logcat -s re0hook` 应见
+  `clear-manor: id=N cleared=M`，Field 日志应见 `-> F2C #13 ClearManor id=N (manor=.., cells=M)`。
+
 ## ✅ 2026-10-11（15:10）— **轨迹线同步完成，用户实测确认成功**（`543d9fa`）
 
 - 用户复测：**断线重连后能看到对方的轨迹线了** ✓✓（`line-sync: applied=2 skip=0`，之后无新 tombstone）。
