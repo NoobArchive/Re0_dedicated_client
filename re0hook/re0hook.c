@@ -357,7 +357,7 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                                ⇒ 修"树外活对象持有大片格"导致的幽灵/HUD%掉/拖不出线。上限 1200 格/条。 */
                             if (!gmanor)
                                 gmanor = go;
-                            if (manor && _mig < 1200) {
+                            if (manor && _mig < 12000) {
                                 _base_add(manor, (int)xx, (int)yy, *(unsigned char *)((char *)gu + 19), 0);
                                 _inval2(scene, (char *)gu + 12);
                                 set_parent(gu, 0, *(unsigned char *)((char *)manor + 21));
