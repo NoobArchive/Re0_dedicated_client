@@ -89,6 +89,8 @@ def _emit_tramp(tgt):
         out.extend(bytes([v & 0xFF, v >> 8]))
         addr[0] += 2
 
+    put("cmp   r1, #0")                      # ★A（2026-10-11）：R1 也可能为 NULL（无主格/清格后）
+    beq_n(tgt["null"])                       #   → 先守它，否则 `ldr.w r3,[r1,#0x124]` 照样 fault 0x124
     put("ldr.w r3, [r1, #0x124]")            # 原指令
     put("cmp   r0, #0")
     beq_n(tgt["null"])
