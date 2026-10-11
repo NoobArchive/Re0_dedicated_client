@@ -146,7 +146,8 @@ static void patch_guard(void) {
 #define OFF_APP_INST      0x00385940UL   /* CGameAppClient *CGameAppClient::Inst() */
 #define OFF_APP_SCENE     824            /* *(AppClient+824) = CGameScene*（见 #4 handler） */
 #define OFF_GETCHAR       0x003365C4UL   /* CGameScene::GetCharacterByID(u16) → CCharacter* */
-#define OFF_GETLINEUNIT   0x00336672UL   /* CGameScene::GetLineUnit(TVector2<short>) → CManorUnit* */
+#define OFF_GETLINEUNIT   0x00336672UL   /* CGameScene::GetLineUnit(TVector2<short>) → CManorUnit*（line 表） */
+#define OFF_GETMANORUNIT  0x0033661CUL   /* CGameScene::GetManorUnit(TVector2<short>) → CManorUnit*（manor 表，兜底） */
 #define OFF_CREATELINE    0x0033DEC4UL   /* CManor::CreateLineFromCrossPos(player, peer, unit) → line */
 #define OFF_LINE_ADDUNIT  0x00392CE4UL   /* CManorLineClient::AddUnit(unit, peer) */
 #define OFF_SETVALUATION  0x0033DC04UL   /* CManorUnit::SetValuation(u8) */
@@ -174,8 +175,9 @@ typedef void *(*re0_fn_setcurline_t)(void *player, void *line);
 
 static unsigned g_line_sync_applied = 0;
 
-/* 粗校验：指针是否落在**父库映射区间**内（父库 5.6MB，扩展 bss 到 0x6D7004）。
-   用来在"偏移写错/对象不是我们以为的类型"时不至于直接把游戏踩崩。 */
+/* 粗校验：**vptr** 是否落在父库映射区间内（vtable 在 .so 的 rodata/data.rel.ro）。
+   ⚠️ 实体对象（scene/player/manor）本身是**堆**对象，地址不在父库区间 —— 2026-10-11 实测踩坑：
+   曾把"对象地址在父库区间"当校验条件 → 全部对象被判非法（`why=2`，什么都不做）。 */
 static int re0_ptr_ok(const void *p) {
     uintptr_t v = (uintptr_t)p;
     return g_parent != 0 && v >= g_parent && v < g_parent + 0x800000u;
@@ -215,6 +217,7 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
 
     re0_fn_getchar_t  get_char  = (re0_fn_getchar_t)PARENT_FN(OFF_GETCHAR);
     re0_fn_getunit_t  get_unit  = (re0_fn_getunit_t)PARENT_FN(OFF_GETLINEUNIT);
+    re0_fn_getunit_t  get_munit = (re0_fn_getunit_t)PARENT_FN(OFF_GETMANORUNIT);
     re0_fn_createline_t mk_line = (re0_fn_createline_t)PARENT_FN(OFF_CREATELINE);
     re0_fn_addunit_t  add_unit  = (re0_fn_addunit_t)PARENT_FN(OFF_LINE_ADDUNIT);
     re0_fn_setval_t   set_val   = (re0_fn_setval_t)PARENT_FN(OFF_SETVALUATION);
@@ -238,23 +241,31 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
         void *manor = player ? *(void **)((char *)player + OFF_PLAYER_MANOR) : 0;
         void *u0 = 0, *u1 = 0;
         unsigned pk0 = 0, pk1 = 0;
-        int why = 0;                       /* 0=ok 1=player/manor 2=ptr非法 3=unit NULL */
+        int why = 0;                       /* 0=ok 1=player/manor 空 2=vptr 非法 3=unit 取不到 */
+        const char *src = "-";
         if (!player || !manor) {
             why = 1;
-        } else if (!re0_ptr_ok(manor) || !re0_ptr_ok(*(void **)manor)) {
+        } else if (!re0_ptr_ok(*(void **)manor)) {   /* ★实体在**堆**上、只有 vptr 落在父库数据段 */
             why = 2;
         } else {
             pk0 = cells[0] | (cells[1] << 8);
             pk1 = cells[2] | (cells[3] << 8);
             u0 = get_unit(scene, pk0);
             u1 = get_unit(scene, pk1);
+            src = "line";
+            if (!u0 || !u1) {              /* 兜底：line unit 表没有 → 试 manor unit 表 */
+                u0 = get_munit(scene, pk0);
+                u1 = get_munit(scene, pk1);
+                src = "manor";
+            }
             if (!u0 || !u1)
                 why = 3;
         }
         if (!diag[0]) {                    /* 只打第一条线的明细，避免刷屏 */
             snprintf(diag, sizeof(diag),
-                     "diag oid=%u nc=%u why=%d scene=%p player=%p manor=%p u0=%p u1=%p c0=(%u,%u) c1=(%u,%u)",
-                     oid, nc, why, (void *)scene, player, manor, u0, u1,
+                     "diag oid=%u nc=%u why=%d src=%s scene=%p player=%p manor=%p vptr=%p u0=%p u1=%p c0=(%u,%u) c1=(%u,%u)",
+                     oid, nc, why, src, (void *)scene, player, manor,
+                     manor ? *(void **)manor : 0, u0, u1,
                      cells[0], cells[1], cells[2], cells[3]);
         }
         if (why != 0) {
