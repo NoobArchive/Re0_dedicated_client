@@ -169,6 +169,8 @@ static void patch_guard(void) {
    服务端在 `clear_manor_cells()` 里发（死亡/出局/换旗前），**必须早于** `#3(v,0)` 销毁旗。 */
 #define CLEAR_ID          13
 #define OFF_REMOVEUNIT    0x0033E2DCUL   /* CManor::RemoveUnit(CManorUnit*) */
+#define OFF_INVALIDATE    0x0038EEE2UL   /* CGameSceneClient::InvalideManorEntity(const TVector2<short>&)
+                                             —— 让某格重绘（与 `CManorLineClient::AddUnit` 同款）；参数 = 位置引用(unit+12) */
 #define OFF_GETMANORID    0x0036DF9CUL   /* CManor::GetManorID() = *(manor+28)（★不是 vt+12：
                                               `CManor` 的 vt+12 是 `GetManor()`，返回**旗对象自身**，
                                               所以拿它跟 id 比永远不中 → 实测 `cleared=0`） */
@@ -346,6 +348,7 @@ static void re0_clear_manor(void *conn, const unsigned char *buf, unsigned len) 
     re0_fn_getunit_t  get_munit = (re0_fn_getunit_t)PARENT_FN(OFF_GETMANORUNIT);
     re0_fn_addunit_t  rm_unit   = (re0_fn_addunit_t)PARENT_FN(OFF_REMOVEUNIT);  /* (manor, unit) → 忽略第3参 */
     unsigned (*get_id)(void *)  = (unsigned (*)(void *))PARENT_FN(OFF_GETMANORID);
+    void (*inval)(void *, void *) = (void (*)(void *, void *))PARENT_FN(OFF_INVALIDATE);
 
     unsigned cleared = 0;
     for (unsigned y = 0; y < LINE_SYNC_H; ++y) {
@@ -359,6 +362,7 @@ static void re0_clear_manor(void *conn, const unsigned char *buf, unsigned len) 
             if (get_id(owner) != mid)                       /* ★CManor::GetManorID() = *(manor+28) */
                 continue;
             rm_unit(owner, u, 0);
+            inval(scene, (char *)u + 12);       /* ★让该格重绘（否则旧色块残留，走过去才消） */
             ++cleared;
         }
     }
