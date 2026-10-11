@@ -353,6 +353,10 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                 /* ★`CManor::CheckDestroy()` = `manor+20`（IDA 0x33DFBE，单字节标志；`~CManor` 会置 1）：
                    **0=活旗**（可安全只读重绑）；**非 0=已销毁**（它的格是残留 ⇒ 交给下面的清格分支）。 */
                 if (_xflag == 0 && gmanor && gmanor != manor && player) {
+                    /* ★活旗(flag==0)才可以安全写：把"拥有格子的旗 X"的颜色字节(`manor+21`)与表里的 Y 对齐
+                       —— 治"重连后领地变色"（格子/线取自 X，而 `#1` 的设色只作用到 Y）。
+                       死旗一律不写（上次就是这么踩到野指针 → tombstone fault 0x15）。 */
+                    *(unsigned char *)((char *)gmanor + 21) = *(unsigned char *)((char *)manor + 21);
                     /* ⚠️ 2026-10-11 撤掉"颜色对齐写"：那次 `*(u8*)(gmanor+21)=...` **崩过**
                        （tombstone `fault addr 0x15` = 偏移 21 ⇒ gmanor 可能是**已释放**的对象）。 */
                     (void)0;
