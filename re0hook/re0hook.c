@@ -171,9 +171,10 @@ static void patch_guard(void) {
 #define OFF_REMOVEUNIT    0x0033E2DCUL   /* CManor::RemoveUnit(CManorUnit*) */
 #define OFF_INVALIDATE    0x0038EEE2UL   /* CGameSceneClient::InvalideManorEntity(const TVector2<short>&)
                                              —— 让某格重绘（与 `CManorLineClient::AddUnit` 同款）；参数 = 位置引用(unit+12) */
-#define OFF_GETMANORID    0x0036DF9CUL   /* CManor::GetManorID() = *(manor+28)（★不是 vt+12：
+#define OFF_GETMANORID    0x0036DF9CUL   /* CManor::GetManorID() = *(manor+28)。★不是 vt+12：
                                               `CManor` 的 vt+12 是 `GetManor()`，返回**旗对象自身**，
-                                              所以拿它跟 id 比永远不中 → 实测 `cleared=0`） */
+                                              所以拿它跟 id 比永远不中（曾实测 `cleared=0`） */
+#define OFF_GETMANORCOLOR 0x0036DF98UL   /* CManor::GetColorID()（只用于对比日志） */
 
 typedef void *(*re0_fn_inst_t)(void);
 typedef void *(*re0_fn_getchar_t)(void *scene, unsigned oid);
@@ -239,6 +240,10 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
     re0_fn_addunit_t  add_unit  = (re0_fn_addunit_t)PARENT_FN(OFF_LINE_ADDUNIT);
     re0_fn_setval_t   set_val   = (re0_fn_setval_t)PARENT_FN(OFF_SETVALUATION);
     re0_fn_setcurline_t set_cur = (re0_fn_setcurline_t)PARENT_FN(OFF_SETCURLINE);
+    /* ★对比用（2026-10-11）：线挂的旗 vs 网格该格所属旗 —— 查"线色≠地色"是否两面旗对象 */
+    re0_fn_getunit_t  get_munit = (re0_fn_getunit_t)PARENT_FN(OFF_GETMANORUNIT);
+    unsigned (*mid_of)(void *)  = (unsigned (*)(void *))PARENT_FN(OFF_GETMANORID);
+    unsigned (*col_of)(void *)  = (unsigned (*)(void *))PARENT_FN(OFF_GETMANORCOLOR);
 
     unsigned n = buf[1];
     const unsigned char *p = buf + 2;
@@ -285,12 +290,18 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                 why = 3;
         }
         if (!diag[0]) {                    /* 只打第一条线的明细，避免刷屏 */
+            /* ★线挂的旗 vs 网格该格所属旗（治"线色≠地色"的关键对比） */
+            void *gu0 = get_munit(scene, cells[0] | ((unsigned)cells[1] << 16));
+            void *go0 = gu0 ? *(void **)((char *)gu0 + 8) : 0;
+            int gok = go0 && re0_ptr_ok(*(void **)go0);
+            unsigned gmid = gok ? mid_of(go0) : 0xFFFFFFFFu;
+            unsigned gcol = gok ? col_of(go0) : 0xFFFFFFFFu;
+            unsigned lmid = manor ? mid_of(manor) : 0xFFFFFFFFu;
+            unsigned lcol = manor ? col_of(manor) : 0xFFFFFFFFu;
             snprintf(diag, sizeof(diag),
-                     "diag oid=%u nc=%u why=%d scene=%p player=%p manor=%p vptr=%p u0=%p peer=%p c0=(%u,%u) c1=(%u,%u) pv=(%u,%u)",
-                     oid, nc, why, (void *)scene, player, manor,
-                     manor ? *(void **)manor : 0, u0, peer,
-                     cells[0], cells[1], cells[2], cells[3],
-                     (pprev & 0xFFFF), (pprev >> 16));
+                     "diag oid=%u nc=%u why=%d line(id=%u,col=%u) grid(id=%u,col=%u) u0=%p peer=%p c0=(%u,%u) pv=(%u,%u)",
+                     oid, nc, why, lmid, lcol, gmid, gcol, u0, peer,
+                     cells[0], cells[1], (pprev & 0xFFFF), (pprev >> 16));
         }
         if (why != 0) {
             skip++;
@@ -323,21 +334,22 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
     }
 }
 
-/* `#13 ClearManor` 的校验：定长 5 字节。 */
+/* `#13 ClearManor` 的校验：`[13][u16 n][n×(u8 x,u8 y)]` → 返回本条总长。 */
 static unsigned re0_clear_check(void *conn, const unsigned char *buf, unsigned len) {
     (void)conn;
-    if (!buf || len < 5)
+    if (!buf || len < 3)
         return 0;
-    return 5;
+    unsigned n = (unsigned)buf[1] | ((unsigned)buf[2] << 8);
+    return (len >= 3 + 2 * n) ? (3 + 2 * n) : 0;
 }
 
-/* 负载：把 owner 为指定 manorID 的格子逐个 `CManor::RemoveUnit` 清掉（治幽灵领地）。 */
+/* 负载：按**格坐标**清格（★不比较旗 id —— 实测两端旗 id 口径不一致，按 id 清会漏）。
+   对每格取 `GetManorUnit` → 其 `+8`(所属旗) → `CManor::RemoveUnit(旗, unit)` + 让该格重绘。 */
 static void re0_clear_manor(void *conn, const unsigned char *buf, unsigned len) {
     (void)conn;
-    if (!g_parent || !buf || len < 5)
+    if (!g_parent || !buf || len < 3)
         return;
-    unsigned mid = (unsigned)buf[1] | ((unsigned)buf[2] << 8) | ((unsigned)buf[3] << 16) |
-                   ((unsigned)buf[4] << 24);
+    unsigned n = (unsigned)buf[1] | ((unsigned)buf[2] << 8);
     re0_fn_inst_t app_inst = (re0_fn_inst_t)PARENT_FN(OFF_APP_INST);
     void **app = (void **)app_inst();
     if (!app)
@@ -347,30 +359,35 @@ static void re0_clear_manor(void *conn, const unsigned char *buf, unsigned len) 
         return;
     re0_fn_getunit_t  get_munit = (re0_fn_getunit_t)PARENT_FN(OFF_GETMANORUNIT);
     re0_fn_addunit_t  rm_unit   = (re0_fn_addunit_t)PARENT_FN(OFF_REMOVEUNIT);  /* (manor, unit) → 忽略第3参 */
-    unsigned (*get_id)(void *)  = (unsigned (*)(void *))PARENT_FN(OFF_GETMANORID);
     void (*inval)(void *, void *) = (void (*)(void *, void *))PARENT_FN(OFF_INVALIDATE);
 
-    unsigned cleared = 0;
-    for (unsigned y = 0; y < LINE_SYNC_H; ++y) {
-        for (unsigned x = 0; x < LINE_SYNC_W; ++x) {
-            void *u = get_munit(scene, x | (y << 16));      /* ★x 低16/y 高16 */
-            if (!u)
-                continue;
-            void *owner = *(void **)((char *)u + 8);        /* CManorUnit+8 = 所属旗（0=无主） */
-            if (!owner || !re0_ptr_ok(*(void **)owner))
-                continue;
-            if (get_id(owner) != mid)                       /* ★CManor::GetManorID() = *(manor+28) */
-                continue;
-            rm_unit(owner, u, 0);
-            inval(scene, (char *)u + 12);       /* ★让该格重绘（否则旧色块残留，走过去才消） */
-            ++cleared;
+    unsigned cleared = 0, miss = 0;
+    const unsigned char *p = buf + 3;
+    const unsigned char *end = buf + len;
+    for (unsigned k = 0; k < n; ++k) {
+        if (p + 2 > end)
+            break;
+        unsigned x = p[0], y = p[1];
+        p += 2;
+        void *u = get_munit(scene, x | (y << 16));      /* ★x 低16/y 高16 */
+        if (!u) {
+            miss++;
+            continue;
         }
+        void *owner = *(void **)((char *)u + 8);        /* CManorUnit+8 = 所属旗（0=无主） */
+        if (!owner || !re0_ptr_ok(*(void **)owner)) {
+            miss++;
+            continue;
+        }
+        rm_unit(owner, u, 0);
+        inval(scene, (char *)u + 12);                   /* ★让该格重绘（否则旧色块残留） */
+        ++cleared;
     }
     g_clear_applied += cleared;
     {
         char lbuf[128];
-        snprintf(lbuf, sizeof(lbuf), "clear-manor: id=%u cleared=%u (total=%u)", mid, cleared,
-                 g_clear_applied);
+        snprintf(lbuf, sizeof(lbuf), "clear-manor: cells=%u cleared=%u miss=%u (total=%u)", n,
+                 cleared, miss, g_clear_applied);
         LOGI("%s", lbuf);
         marker(lbuf);
     }
