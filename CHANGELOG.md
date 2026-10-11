@@ -3,6 +3,23 @@
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 > 长期待办见独立 `TODO.md`。
 
+## 2026-10-11（15:00）— ★`#24` **线格编码写错** → 线成空链 → 移动即 SIGSEGV（`fault 0xe`）（`543d9fa`）
+
+- 现场（用户 logcat）：`applied=2 skip=0 | diag … u0=0xbb2b1f00 **u1=0xbb2b1f00** c0=(15,18) c1=(15,19)`
+  相邻两格返回**同一个 unit** ⇒ 打包编码错；紧接着 tombstone `signal 11 fault addr **0xe**`。
+- 根因：`CGameScene::GetLineUnit/GetManorUnit` 收的是 `Gamma::TVector2<short>`（**x 低 16 位、y 高 16 位**），
+  我误写成 `x | (y<<8)` ⇒ x 被夹到边界(119)、y 恒 0 ⇒ 所有格都指向同一格 ⇒ `u0==u1` ⇒
+  `CreateLineFromCrossPos` 把同一 unit 反复加入 ⇒ **线是空/自环链** ⇒ 玩家一移动，
+  `curLine->AddUnit(新格, NULL)` 走 `CManorNode::GetLast()`(**空链返回 NULL**) → `*(WORD*)(NULL+14)` → **fault 0xe** ✓（与 tombstone 完全吻合）。
+- 修（`543d9fa`）：
+  1. 打包改 **`x | (y<<16)`**（含循环内逐格）；
+  2. **首格 peer 改为"线的上一格"**（由前两格外推 `c0-(c1-c0)`，越界则退化用线内第二格）——对齐原版
+     `CPlayer::LeaveManor(prev,new)` 的语义，**不再把线内第二格重复加入**；
+  3. 去掉 manor 表兜底（实测 `src=line` 且**任意格都有 unit**，兜底反而有类型混用风险）。
+- 顺带证实：**`GetLineUnit` 对任意格都返回非空**（unit 预分配）⇒ 之前怀疑的"旗未绑/unit 未建"都排除 ✓。
+- **打包约定修正（用户 2026-10-11）**：此后**以 `re0_apks/` 里 mtime 最新的包为基线**，避免覆盖用户手动改动；
+  本次已把用户手改的 logo 从 `overlay/lua/etc/logo0.jpg` 找回归位到 `assets/etc/logo0.jpg`（8759B）重封。
+
 ## 2026-10-11（14:40）— 诊断出 `why=2`：**我自己的指针校验误判**（`dd34fe6`）
 
 - 现场（用户贴的 logcat）：`why=2 scene=0xf14c8c20 player=0xbe4b75d0 manor=0xce300210 u0=0x0 u1=0x0 c0=(12,15) c1=(11,15)`。
