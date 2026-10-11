@@ -128,6 +128,162 @@ static void patch_guard(void) {
     marker("guard installed");
 }
 
+/* ============================================================================
+ * 负载 #2：RE0 `#24 LineSync` —— 轨迹线同步（2026-10-11）
+ *
+ * 背景（IDA，详见 docs/__field-line-sync.md）：
+ *   - 客户端的"线" = `CManorLine`，挂在 `CPlayerClient+360`（`SetCurLine`）；**唯一**的设定点是
+ *     `#1 AnswerJoinRoomSucceed` 的"线记录"段——但那一段要求玩家对象**已存在**，而服务端按
+ *     "`#1` 先、`#2` 后"发玩家 → 无法在 `#1` 里带线。故服务端改用自定义 `#24` 在 `#2`/`#11` **之后**下发。
+ *   - 消息派发表 = `Gamma::TDispatch<CGameConnToField,u8>::_instance`（vector，20B/项、索引=消息 id）。
+ *     原生注册到 id 30（`resize(31)`），**id 24 槽位从未被写**（原生没注册、Lua 也没用 24）→ 我们
+ *     只**原地填槽**，不 push_back（不 realloc，避开与派发线程的竞态）。
+ *
+ * 为何服务端必须给 >=2 格：首格走 `CreateLineFromCrossPos(manor,player,peer,unit)` 等价于
+ *   `line->AddUnit(unit, peer)`；`peer==NULL` 且线为空时 `CManorNode::GetLast()` 返回 NULL →
+ *   `*(WORD*)(NULL+14)` → 读 0x0E 崩溃。故首格用**第二格**当 peer。
+ * ========================================================================== */
+#define OFF_APP_INST      0x00385940UL   /* CGameAppClient *CGameAppClient::Inst() */
+#define OFF_APP_SCENE     824            /* *(AppClient+824) = CGameScene*（见 #4 handler） */
+#define OFF_GETCHAR       0x003365C4UL   /* CGameScene::GetCharacterByID(u16) → CCharacter* */
+#define OFF_GETLINEUNIT   0x00336672UL   /* CGameScene::GetLineUnit(TVector2<short>) → CManorUnit* */
+#define OFF_CREATELINE    0x0033DEC4UL   /* CManor::CreateLineFromCrossPos(player, peer, unit) → line */
+#define OFF_LINE_ADDUNIT  0x00392CE4UL   /* CManorLineClient::AddUnit(unit, peer) */
+#define OFF_SETVALUATION  0x0033DC04UL   /* CManorUnit::SetValuation(u8) */
+#define OFF_SETCURLINE    0x00394EDCUL   /* CPlayerClient::SetCurLine(line) */
+#define OFF_PLAYER_MANOR  292            /* CPlayer+292 = CManor*（0 → OnSetPosition 直接跳过线逻辑） */
+#define OFF_DISPATCH_VEC  0x00600D2CUL   /* TDispatch<CGameConnToField,u8>::_instance（vector 头） */
+#define DISPATCH_ENTRY_SZ 20
+#define LINE_SYNC_ID      24
+#define LINE_SYNC_VAL     3              /* 线格 valuation（IDA：线=3；OnAddUnit 只对 <=3 计分） */
+
+typedef void *(*re0_fn_inst_t)(void);
+typedef void *(*re0_fn_getchar_t)(void *scene, unsigned oid);
+typedef void *(*re0_fn_getunit_t)(void *scene, unsigned packed);
+typedef void *(*re0_fn_createline_t)(void *manor, void *player, void *peer, void *unit);
+typedef void *(*re0_fn_addunit_t)(void *line, void *unit, void *peer);
+typedef void *(*re0_fn_setval_t)(void *unit, unsigned val);
+typedef void *(*re0_fn_setcurline_t)(void *player, void *line);
+
+static unsigned g_line_sync_applied = 0;
+
+/* 校验函数（CheckMsg 位置）：按载荷算出**本条消息总长**；载荷不完整时返回 0 让派发层跳过。 */
+static unsigned re0_line_check(void *conn, const unsigned char *buf, unsigned len) {
+    (void)conn;
+    unsigned need = 2;
+    if (!buf || len < 2)
+        return 0;
+    unsigned n = buf[1];
+    const unsigned char *p = buf + 2;
+    const unsigned char *end = buf + len;
+    for (unsigned k = 0; k < n; ++k) {
+        if (p + 2 > end)
+            return 0;
+        unsigned nc = p[1];
+        need += 2 + 2 * nc;
+        p += 2 + 2 * nc;
+    }
+    return (p <= end) ? need : 0;
+}
+
+/* 负载：为每个玩家重建"正在画的线"（线格按行走顺序）。 */
+static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
+    (void)conn;
+    if (!g_parent || !buf || len < 2)
+        return;
+    re0_fn_inst_t app_inst = (re0_fn_inst_t)(g_parent + OFF_APP_INST);
+    void **app = (void **)app_inst();
+    if (!app)
+        return;
+    void *scene = *(void **)((char *)app + OFF_APP_SCENE);
+    if (!scene)
+        return;
+
+    re0_fn_getchar_t  get_char  = (re0_fn_getchar_t)(g_parent + OFF_GETCHAR);
+    re0_fn_getunit_t  get_unit  = (re0_fn_getunit_t)(g_parent + OFF_GETLINEUNIT);
+    re0_fn_createline_t mk_line = (re0_fn_createline_t)(g_parent + OFF_CREATELINE);
+    re0_fn_addunit_t  add_unit  = (re0_fn_addunit_t)(g_parent + OFF_LINE_ADDUNIT);
+    re0_fn_setval_t   set_val   = (re0_fn_setval_t)(g_parent + OFF_SETVALUATION);
+    re0_fn_setcurline_t set_cur = (re0_fn_setcurline_t)(g_parent + OFF_SETCURLINE);
+
+    unsigned n = buf[1];
+    const unsigned char *p = buf + 2;
+    const unsigned char *end = buf + len;
+    unsigned ok = 0, skip = 0;
+    for (unsigned k = 0; k < n; ++k) {
+        if (p + 2 > end)
+            break;
+        unsigned oid = p[0], nc = p[1];
+        const unsigned char *cells = p + 2;
+        p = cells + 2 * nc;
+        if (p > end || nc < 2)
+            continue;
+        void *player = get_char(scene, oid);
+        void *manor = player ? *(void **)((char *)player + OFF_PLAYER_MANOR) : 0;
+        if (!player || !manor) {          /* #2 还没到 / 旗未绑 → 跳过（不崩） */
+            skip++;
+            continue;
+        }
+        unsigned pk0 = cells[0] | (cells[1] << 8);
+        unsigned pk1 = cells[2] | (cells[3] << 8);
+        void *u0 = get_unit(scene, pk0);
+        void *u1 = get_unit(scene, pk1);
+        if (!u0 || !u1) {
+            skip++;
+            continue;
+        }
+        void *line = mk_line(manor, player, u1, u0);   /* 首格 + peer=第二格（见上） */
+        if (!line) {
+            skip++;
+            continue;
+        }
+        set_val(u0, LINE_SYNC_VAL);
+        for (unsigned i = 1; i < nc; ++i) {
+            unsigned pk = cells[2 * i] | (cells[2 * i + 1] << 8);
+            void *u = get_unit(scene, pk);
+            if (!u)
+                break;
+            add_unit(line, u, 0);
+            set_val(u, LINE_SYNC_VAL);
+        }
+        set_cur(player, line);
+        ok++;
+    }
+    g_line_sync_applied += ok;
+    {
+        char lbuf[128];
+        snprintf(lbuf, sizeof(lbuf), "line-sync: applied=%u skip=%u (total=%u)", ok, skip,
+                 g_line_sync_applied);
+        LOGI("%s", lbuf);
+        marker(lbuf);
+    }
+}
+
+/* 把 #24 槽位填上（等注册完成：vector 有 >= 31 项、且 id 1 的 handler 已写）。 */
+static void install_line_sync(void) {
+    unsigned *vec = (unsigned *)(g_parent + OFF_DISPATCH_VEC);
+    unsigned *begin = (unsigned *)vec[0];
+    unsigned *end = (unsigned *)vec[1];
+    if (!begin || !end)
+        return;
+    unsigned count = (unsigned)(((char *)end - (char *)begin) / DISPATCH_ENTRY_SZ);
+    if (count <= LINE_SYNC_ID)
+        return;
+    unsigned *e1 = (unsigned *)((char *)begin + 1 * DISPATCH_ENTRY_SZ);
+    if (!e1[1])                          /* 注册还没跑到 → 下一轮再看 */
+        return;
+    unsigned *e = (unsigned *)((char *)begin + LINE_SYNC_ID * DISPATCH_ENTRY_SZ);
+    if (e[1] == (unsigned)(uintptr_t)re0_line_sync)
+        return;                          /* 已装 */
+    e[0] = (unsigned)(uintptr_t)re0_line_check;
+    e[1] = (unsigned)(uintptr_t)re0_line_sync;
+    e[2] = 0;
+    e[3] = 2;                            /* 最小长度（真长由 CheckMsg 计算） */
+    e[4] = (unsigned)(uintptr_t)"RE0LineSync";
+    LOGI("line-sync installed: slot=%d count=%u", LINE_SYNC_ID, count);
+    marker("line-sync installed");
+}
+
 static void *watch_thread(void *arg) {
     (void)arg;
     prctl(PR_SET_NAME, "re0hook-hb", 0, 0, 0);   /* 线程名 → /proc/<pid>/task/<tid>/comm 可直接看到 */
@@ -138,6 +294,7 @@ static void *watch_thread(void *arg) {
     int lok = 1;
     for (;;) {
         sleep(3);
+        install_line_sync();             /* 等原生注册完成后填 #24 槽（幂等，装过就走） */
         uint32_t h = *hits, s = *skips;
         int ok = (guard[0] == re0_branch[0] && guard[1] == re0_branch[1] &&
                   guard[2] == re0_branch[2] && guard[3] == re0_branch[3]);
