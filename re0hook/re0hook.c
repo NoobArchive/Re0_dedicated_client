@@ -165,7 +165,21 @@ typedef void *(*re0_fn_addunit_t)(void *line, void *unit, void *peer);
 typedef void *(*re0_fn_setval_t)(void *unit, unsigned val);
 typedef void *(*re0_fn_setcurline_t)(void *player, void *line);
 
+/* ★ARM32 铁律：父库全是 **Thumb** 代码，用**函数指针**调用时必须置 bit0=1，
+   否则 CPU 按 ARM 模式译码 → **SIGILL（signal 4）**。
+   （2026-10-11 实测踩坑：双端重连瞬间 `recv signal 4 / Gen core dump`。）
+   注意：本库自己的 C 函数（re0_line_check/re0_line_sync）由编译器生成指针，已自带 Thumb 位，
+   不要 |1（否则 +1 到别的指令上）。 */
+#define PARENT_FN(off)  ((void *)((uintptr_t)(g_parent + (off)) | 1u))
+
 static unsigned g_line_sync_applied = 0;
+
+/* 粗校验：指针是否落在**父库映射区间**内（父库 5.6MB，扩展 bss 到 0x6D7004）。
+   用来在"偏移写错/对象不是我们以为的类型"时不至于直接把游戏踩崩。 */
+static int re0_ptr_ok(const void *p) {
+    uintptr_t v = (uintptr_t)p;
+    return g_parent != 0 && v >= g_parent && v < g_parent + 0x800000u;
+}
 
 /* 校验函数（CheckMsg 位置）：按载荷算出**本条消息总长**；载荷不完整时返回 0 让派发层跳过。 */
 static unsigned re0_line_check(void *conn, const unsigned char *buf, unsigned len) {
@@ -191,7 +205,7 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
     (void)conn;
     if (!g_parent || !buf || len < 2)
         return;
-    re0_fn_inst_t app_inst = (re0_fn_inst_t)(g_parent + OFF_APP_INST);
+    re0_fn_inst_t app_inst = (re0_fn_inst_t)PARENT_FN(OFF_APP_INST);
     void **app = (void **)app_inst();
     if (!app)
         return;
@@ -199,12 +213,12 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
     if (!scene)
         return;
 
-    re0_fn_getchar_t  get_char  = (re0_fn_getchar_t)(g_parent + OFF_GETCHAR);
-    re0_fn_getunit_t  get_unit  = (re0_fn_getunit_t)(g_parent + OFF_GETLINEUNIT);
-    re0_fn_createline_t mk_line = (re0_fn_createline_t)(g_parent + OFF_CREATELINE);
-    re0_fn_addunit_t  add_unit  = (re0_fn_addunit_t)(g_parent + OFF_LINE_ADDUNIT);
-    re0_fn_setval_t   set_val   = (re0_fn_setval_t)(g_parent + OFF_SETVALUATION);
-    re0_fn_setcurline_t set_cur = (re0_fn_setcurline_t)(g_parent + OFF_SETCURLINE);
+    re0_fn_getchar_t  get_char  = (re0_fn_getchar_t)PARENT_FN(OFF_GETCHAR);
+    re0_fn_getunit_t  get_unit  = (re0_fn_getunit_t)PARENT_FN(OFF_GETLINEUNIT);
+    re0_fn_createline_t mk_line = (re0_fn_createline_t)PARENT_FN(OFF_CREATELINE);
+    re0_fn_addunit_t  add_unit  = (re0_fn_addunit_t)PARENT_FN(OFF_LINE_ADDUNIT);
+    re0_fn_setval_t   set_val   = (re0_fn_setval_t)PARENT_FN(OFF_SETVALUATION);
+    re0_fn_setcurline_t set_cur = (re0_fn_setcurline_t)PARENT_FN(OFF_SETCURLINE);
 
     unsigned n = buf[1];
     const unsigned char *p = buf + 2;
@@ -221,6 +235,10 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
         void *player = get_char(scene, oid);
         void *manor = player ? *(void **)((char *)player + OFF_PLAYER_MANOR) : 0;
         if (!player || !manor) {          /* #2 还没到 / 旗未绑 → 跳过（不崩） */
+            skip++;
+            continue;
+        }
+        if (!re0_ptr_ok(manor) || !re0_ptr_ok(*(void **)manor)) {   /* 校验对象/vptr */
             skip++;
             continue;
         }
