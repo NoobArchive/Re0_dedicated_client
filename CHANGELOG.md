@@ -3,6 +3,22 @@
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 > 长期待办见独立 `TODO.md`。
 
+## 2026-10-11（23:00）— ★**轨迹线颜色错 = 漏了"父旗颜色"**（`a622a06`）
+
+- 症状：**玩家 #1 从不出现**、**玩家 #2 起**线的颜色 ≠ 自己领地颜色，像是"**第二种颜色**"。
+- 探针排除法：服务端两条取色口径一致（`PROBE … color=N team_color=N`），`#24` 的 `diag` 也显示
+  **线挂的旗 id/颜色都对**（`oid=5 … line(id=5,col=6)` ↔ 服务端 `manor=4(id=5) color=6`）
+  ⇒ 颜色错**不在服务端、也不在建线的旗选择**，而在**客户端渲染取色**。
+- ★IDA 找到"标准收尾"：`CManorClient::AddManorUnit`（**`0x392F00`**，vt+28 客户端覆写）每次"格子入旗"都会
+  `CManorUnitClient::SetParentChangedTime(unit, GetCurLocalTickTime(), *(u8*)(manor+21))`
+  —— **把父旗颜色记到 `unit+28`**（渲染取色处）。
+- 而我的 `#24` 重建线只做了 `CreateLineFromCrossPos`/`AddUnit`/`SetValuation`，**漏了 `SetParentChangedTime`**
+  ⇒ 那些"场景预分配"的线单元保留**初始固定色** ⇒ 渲染出固定色（玩家1 恰好初值≈它的色，故看着正常）。
+- 修（`a622a06`）：`#24` 逐格补 `set_parent(unit, now, *(u8*)(manor+21))`（首格同样）；
+  地址 `SetParentChangedTime@0x392AD4`、`CBaseAppEx::Inst@0x32F4B0`、`GetCurLocalTickTime@0x32F4D4`。
+  库 `13372B` / md5 `D5829579`；双包已装。
+- 专题分析：`docs/additional-research/field-trail-line-color.md`（docs `080cfec`）。
+
 ## 2026-10-11（20:00）— 补记：孪生旗诊断/重绑、**守卫扩到 `[R1+0x124]`(A)**（`deaa192` / `d5bd951`）
 
 - `02a73d3`：`#24` 的 `diag` 改为**扫全网格**统计 `grid{same, sameid, other, o1}` ——
