@@ -222,11 +222,11 @@ static unsigned re0_line_check(void *conn, const unsigned char *buf, unsigned le
     const unsigned char *p = buf + 2;
     const unsigned char *end = buf + len;
     for (unsigned k = 0; k < n; ++k) {
-        if (p + 2 > end)
+        if (p + 6 > end)
             return 0;
-        unsigned nc = p[1];
-        need += 2 + 2 * nc;
-        p += 2 + 2 * nc;
+        unsigned nc = p[5];                     /* 条目 = oid(u8) + manor_id(u32) + nCells(u8) */
+        need += 6 + 2 * nc;
+        p += 6 + 2 * nc;
     }
     return (p <= end) ? need : 0;
 }
@@ -269,13 +269,30 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
     for (unsigned k = 0; k < n; ++k) {
         if (p + 2 > end)
             break;
-        unsigned oid = p[0], nc = p[1];
-        const unsigned char *cells = p + 2;
+        unsigned oid = p[0];
+        unsigned mid_srv = (unsigned)p[1] | ((unsigned)p[2] << 8) | ((unsigned)p[3] << 16) |
+                           ((unsigned)p[4] << 24);      /* ★服务端告知"该玩家应有的旗 id" */
+        unsigned nc = p[5];
+        const unsigned char *cells = p + 6;
         p = cells + 2 * nc;
         if (p > end)
             break;
         void *player = get_char(scene, oid);
         void *manor = player ? *(void **)((char *)player + OFF_PLAYER_MANOR) : 0;
+        /* ★★ 关键修复（2026-10-11）：服务端告知"该玩家应有的旗 id"(`mid_srv`)。若 `player+292`
+           绑的旗与它不同（per-life 新 id / 旗被重建等），就改绑到 `GetManor(mid_srv)`
+           —— 取自场景旗树 ⇒ **必为活对象** ⇒ 安全；并把颜色字节对齐。修"我的旗只拥有一部分格"
+           造成的幽灵领地 / HUD% 掉 / 拖不出线。（日志里 `factory REUSE id=157` 那种大 id 就是它） */
+        if (scene && mid_srv && player) {
+            void *want = ((void *(*)(void *, unsigned))((uintptr_t)(g_parent + 0x00336804UL) | 1u))(scene, mid_srv);
+            if (want && want != manor) {
+                if (manor && re0_ptr_ok(*(void **)manor))
+                    *(unsigned char *)((char *)want + 21) = *(unsigned char *)((char *)manor + 21);
+                *(void **)((char *)player + OFF_PLAYER_MANOR) = want;
+                manor = want;
+                ++g_dedup;
+            }
+        }
         void *u0 = 0, *peer = 0;
         unsigned pk0 = 0, pprev = 0;
         int why = 0;                       /* 0=ok 1=player/manor 空 2=vptr 非法 3=unit 取不到 */
