@@ -466,6 +466,19 @@ static void re0_clear_manor(void *conn, const unsigned char *buf, unsigned len) 
             miss++;
             continue;
         }
+        /* ★只清"已死/残留"的旗（2026-10-11）：`#13` 是按**格坐标**来的，而这些格此刻可能已被
+           别人（例如填充方/圈地杀后的接管方）合法占用 —— 若该格所属旗仍是场景表里的**活旗**
+           （`GetManor(id)==owner`），**不清**；否则（已销毁/野指针）才清。
+           不这么做会把"刚圈好的地"清成**空地皮**并造成"闪一帧"（实测）。 */
+        {
+            unsigned (*_mid)(void *) = (unsigned (*)(void *))PARENT_FN(OFF_GETMANORID);
+            void *(*_gm)(void *, unsigned) =
+                (void *(*)(void *, unsigned))((uintptr_t)(g_parent + 0x00336804UL) | 1u);
+            if (_gm(scene, _mid(owner)) == owner) {
+                miss++;
+                continue;
+            }
+        }
         rm_unit(owner, u, 0);
         inval(scene, (char *)u + 12);                   /* ★让该格重绘（否则旧色块残留） */
         ++cleared;
