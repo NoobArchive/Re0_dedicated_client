@@ -18,6 +18,10 @@
 - **复测判据**：死亡/出局后**旧位置的格子应消失**；日志 `adb logcat -s re0hook` 应见
   `clear-manor: id=N cleared=M`，Field 日志应见 `-> F2C #13 ClearManor id=N (manor=.., cells=M)`。
 
+- **实测踩坑（16:30）**：首版 `cleared=0` —— 我拿 `manor->vt+12` 当"旗 id"，但那其实是 `CManor::GetManor()`
+  （返回**旗对象自身**，`OnSetPosition` 里正是拿它和 `player+292` 比指针）⇒ 与 id 比永远不中。
+  改用 **`CManor::GetManorID()`@`0x36DF9C`（= `*(manor+28)`）** ⇒ 修正（`6eaafe6`）。
+
 ## ✅ 2026-10-11（15:10）— **轨迹线同步完成，用户实测确认成功**（`543d9fa`）
 
 - 用户复测：**断线重连后能看到对方的轨迹线了** ✓✓（`line-sync: applied=2 skip=0`，之后无新 tombstone）。
