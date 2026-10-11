@@ -3,6 +3,23 @@
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 > 长期待办见独立 `TODO.md`。
 
+## 2026-10-11 — ★轨迹线同步 handler：`#24 LineSync`（`78d31bc`）
+
+- **背景**（IDA，详见 `../docs/__field-line-sync.md`）：客户端的"线" = `CManorLine`，挂在 `CPlayerClient+360`
+  （`SetCurLine`）；**只**在 `#1` 的"线记录段"与自身移动时维护。而 `#1` 的线记录要求玩家对象已存在
+  （服务端是 `#1` 先、`#2` 后）⇒ 服务端**无法**用 `#1` 带线。故改为服务端另发自定义 **`#24`**，
+  由 re0hook 在 `#2`/`#11` **之后**重建。
+- **实现（本库第二个负载）**：往 `Gamma::TDispatch<CGameConnToField,u8>::_instance`（**`0x600D2C`**，vector，
+  20B/项、索引=消息id）的**空槽 24 原地填** CheckMsg/handler —— **不 push_back（不 realloc）**，
+  避开与派发线程的竞态。等原生注册完成（表长 31、id1 handler 非空）后由心跳线程幂等安装。
+- handler（地址=父库偏移）：`CGameAppClient::Inst()@0x385940 + 824` 取 scene →
+  `GetCharacterByID@0x3365C4` → `player+292` 取旗（0 跳过）→
+  `CManor::CreateLineFromCrossPos@0x33DEC4(旗, 玩家, **peer=第二格**, 首格)`（★首格 peer 不能为空：
+  `CManorNode::GetLast()` 空链返回 NULL → `AddUnit(unit,NULL)` 会 `*(WORD*)(NULL+14)` 读 0x0E 崩）→
+  逐格 `CManorLineClient::AddUnit@0x392CE4` + `SetValuation@0x33DC04(=3)` → `SetCurLine@0x394EDC`。
+- **真机验证 ✓**：`logcat -s re0hook` → `line-sync installed: slot=24 count=31`（与预测的表长一致）。
+- 打包：`re0_1.3.3_hook_line24.apk`（bop；bili 由用户自行封包）。**待端到端复测**（`applied=N skip=M` 日志）。
+
 ## 2026-10-10（夜·补3）— ★运行时补丁实机验证通过（`hits=1`）+ 心跳改回"只在变化时输出"（`c4578df`）
 
 - **★用户实机验证（关键里程碑）**：游玩中 `logcat -s re0hook` 打出 `hits=1 null-skips=0 guard=ok` ——
