@@ -348,6 +348,10 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                 unsigned lmid0 = manor ? mid_of(manor) : 0xFFFFFFFFu;
                 void *live = _getmanor(scene, lmid0);
                 if (gmanor && gmanor != manor && player) {
+                    /* ★先让"真正拥有格子的旗 X"与"场景表里的旗 Y"**同色**（2026-10-11）：
+                       格子渲染/线都取自 X，而 `#1` 的设色只作用到表里的 Y ⇒ 不对齐就会出现
+                       "重连后领地变色"（实测）。取 Y 的颜色字节（`manor+21`，与 AddManorUnit 同口径）。 */
+                    *(unsigned char *)((char *)gmanor + 21) = *(unsigned char *)((char *)manor + 21);
                     *(void **)((char *)player + OFF_PLAYER_MANOR) = gmanor;   /* 真·孪生 → 绑**活旗** */
                     manor = live;
                     rebound = 1;
