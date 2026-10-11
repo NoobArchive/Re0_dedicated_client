@@ -171,10 +171,19 @@ static void patch_guard(void) {
 #define OFF_REMOVEUNIT    0x0033E2DCUL   /* CManor::RemoveUnit(CManorUnit*) */
 #define OFF_INVALIDATE    0x0038EEE2UL   /* CGameSceneClient::InvalideManorEntity(const TVector2<short>&)
                                              —— 让某格重绘（与 `CManorLineClient::AddUnit` 同款）；参数 = 位置引用(unit+12) */
-#define OFF_GETMANORID    0x0036DF9CUL   /* CManor::GetManorID() = *(manor+28)。★不是 vt+12：
+#define OFF_GETMANORID    0x0036DF9CUL   /* CManor::GetManorID() = *(manor+28)
                                               `CManor` 的 vt+12 是 `GetManor()`，返回**旗对象自身**，
                                               所以拿它跟 id 比永远不中（曾实测 `cleared=0`） */
 #define OFF_GETMANORCOLOR 0x0036DF98UL   /* CManor::GetColorID()（只用于对比日志） */
+/* ---- 线格"父旗颜色"（2026-10-11 定位：线色错 = 漏了这一步）----
+   依据 `CManorClient::AddManorUnit`(`0x392F00`) 的收尾：
+     unit = CManor::AddManorUnit(manor,x,y,val,0); InvalideManorEntity(scene,&pos);
+     SetParentChangedTime(unit, GetCurLocalTickTime(), *(u8*)(manor+21));   // ★父旗颜色
+   ⇒ 我们 `#24` 重建线只做了 AddUnit+SetValuation，**漏了 SetParentChangedTime** →
+   线格保留"场景初始固定色"（= 用户说的"第二种颜色"）。 */
+#define OFF_SETPARENT     0x00392AD4UL   /* CManorUnitClient::SetParentChangedTime(u32 time, u8 parentColor) */
+#define OFF_APPEX_INST    0x0032F4B0UL   /* Gamma::CBaseAppEx::Inst() */
+#define OFF_TICKTIME      0x0032F4D4UL   /* Gamma::CBaseAppEx::GetCurLocalTickTime() */
 
 typedef void *(*re0_fn_inst_t)(void);
 typedef void *(*re0_fn_getchar_t)(void *scene, unsigned oid);
@@ -245,6 +254,11 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
     re0_fn_getunit_t  get_munit = (re0_fn_getunit_t)PARENT_FN(OFF_GETMANORUNIT);
     unsigned (*mid_of)(void *)  = (unsigned (*)(void *))PARENT_FN(OFF_GETMANORID);
     unsigned (*col_of)(void *)  = (unsigned (*)(void *))PARENT_FN(OFF_GETMANORCOLOR);
+    /* ★线格"父旗颜色"（治"线色≠地色"）*/
+    void (*set_parent)(void *, unsigned, unsigned) =
+        (void (*)(void *, unsigned, unsigned))PARENT_FN(OFF_SETPARENT);
+    void *(*appex_inst)(void)   = (void *(*)(void))PARENT_FN(OFF_APPEX_INST);
+    unsigned (*tick_time)(void *) = (unsigned (*)(void *))PARENT_FN(OFF_TICKTIME);
 
     unsigned n = buf[1];
     const unsigned char *p = buf + 2;
@@ -380,7 +394,11 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
             skip++;
             continue;
         }
+        void *ae = appex_inst();
+        unsigned now = ae ? tick_time(ae) : 0;
+        unsigned pcol = manor ? *(unsigned char *)((char *)manor + 21) : 0;   /* 与 AddManorUnit 同口径 */
         set_val(u0, LINE_SYNC_VAL);
+        set_parent(u0, now, pcol);            /* ★父旗颜色：否则线格保留场景初始固定色（"第二种颜色"） */
         for (unsigned i = 1; i < nc; ++i) {
             unsigned pk = cells[2 * i] | (cells[2 * i + 1] << 16);   /* ★y 在高 16 位 */
             void *u = get_unit(scene, pk);
@@ -388,6 +406,7 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                 break;
             add_unit(line, u, 0);
             set_val(u, LINE_SYNC_VAL);
+            set_parent(u, now, pcol);         /* ★同上 */
         }
         set_cur(player, line);
         ok++;
