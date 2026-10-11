@@ -290,18 +290,35 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                 why = 3;
         }
         if (!diag[0]) {                    /* 只打第一条线的明细，避免刷屏 */
-            /* ★线挂的旗 vs 网格该格所属旗（治"线色≠地色"的关键对比） */
-            void *gu0 = get_munit(scene, cells[0] | ((unsigned)cells[1] << 16));
-            void *go0 = gu0 ? *(void **)((char *)gu0 + 8) : 0;
-            int gok = go0 && re0_ptr_ok(*(void **)go0);
-            unsigned gmid = gok ? mid_of(go0) : 0xFFFFFFFFu;
-            unsigned gcol = gok ? col_of(go0) : 0xFFFFFFFFu;
+            /* ★扫全网格统计"本线挂的旗(manor)"与网格格子的归属关系（治"线色≠地色"的关键判定）：
+               same    = 格子所属旗**就是**同一对象（指针相等）→ 网格与线一致
+               sameid  = 格子所属旗是**另一对象**但 id 相同 → ★就是"同一 index 两面旗对象"
+               otherid = 格子属于别的 id（记第一个样本） */
+            unsigned same = 0, sameid = 0, otherid = 0, oid1 = 0, ocol1 = 0;
             unsigned lmid = manor ? mid_of(manor) : 0xFFFFFFFFu;
             unsigned lcol = manor ? col_of(manor) : 0xFFFFFFFFu;
+            for (unsigned yy = 0; yy < LINE_SYNC_H; ++yy) {
+                for (unsigned xx = 0; xx < LINE_SYNC_W; ++xx) {
+                    void *gu = get_munit(scene, xx | (yy << 16));
+                    if (!gu)
+                        continue;
+                    void *go = *(void **)((char *)gu + 8);
+                    if (!go || !re0_ptr_ok(*(void **)go))
+                        continue;
+                    if (go == manor)
+                        ++same;
+                    else if (mid_of(go) == lmid)
+                        ++sameid;
+                    else {
+                        if (!otherid) { oid1 = mid_of(go); ocol1 = col_of(go); }
+                        ++otherid;
+                    }
+                }
+            }
             snprintf(diag, sizeof(diag),
-                     "diag oid=%u nc=%u why=%d line(id=%u,col=%u) grid(id=%u,col=%u) u0=%p peer=%p c0=(%u,%u) pv=(%u,%u)",
-                     oid, nc, why, lmid, lcol, gmid, gcol, u0, peer,
-                     cells[0], cells[1], (pprev & 0xFFFF), (pprev >> 16));
+                     "diag oid=%u nc=%u why=%d line(id=%u,col=%u) grid{same=%u sameid=%u other=%u o1=(%u,%u)} u0=%p c0=(%u,%u)",
+                     oid, nc, why, lmid, lcol, same, sameid, otherid, oid1, ocol1,
+                     u0, cells[0], cells[1]);
         }
         if (why != 0) {
             skip++;
