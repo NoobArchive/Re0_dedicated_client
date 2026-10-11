@@ -557,6 +557,7 @@ static void install_handlers(void) {
  * ========================================================================== */
 static void *g_fac_stub = 0;
 static unsigned g_fac_seen = 0;
+static unsigned g_fac_reuse = 0;
 static unsigned g_fac_would_reuse = 0;
 
 static void *re0_create_manor(void *scene, unsigned id, unsigned color);
@@ -602,17 +603,30 @@ static void patch_factory(void) {
 
 static void *re0_create_manor(void *scene, unsigned id, unsigned color) {
     void *(*orig)(void *, unsigned, unsigned) = (void *(*)(void *, unsigned, unsigned))g_fac_stub;
-    /* —— 最小验证阶段：只统计/打印，不改行为 —— */
+    void *(*gm)(void *, unsigned) = (void *(*)(void *, unsigned))((uintptr_t)(g_parent + 0x00336804UL) | 1u);
     ++g_fac_seen;
-    {
-        void *(*gm)(void *, unsigned) = (void *(*)(void *, unsigned))((uintptr_t)(g_parent + 0x00336804UL) | 1u);
-        void *exist = scene ? gm(scene, id) : 0;
-        if (exist)
-            ++g_fac_would_reuse;
-        if (g_fac_seen <= 8 || (g_fac_seen % 32) == 0) {
+    if (scene) {
+        void *exist = gm(scene, id);
+        if (exist) {
+            /* ★★ 核心修复（2026-10-11）：id 已存在 ⇒ **复用同一对象**，只把颜色更新掉（`manor+21`，
+               与 `CManorClient::AddManorUnit` 同口径），然后直接返回 —— **绝不再 operator new**。
+               否则 `AddManor` 会把树里的旗指针换成新对象，旧对象失去身份却仍持有格子 = 幽灵/变色/分裂。
+               注：`exist` 取自场景的旗树 ⇒ 必为**活对象**，写它安全 ✓（此前写野指针崩过 fault 0x15）。 */
+            *(unsigned char *)((char *)exist + 21) = (unsigned char)color;
+            ++g_fac_reuse;
+            if (g_fac_reuse <= 8 || (g_fac_reuse % 64) == 0) {
+                char lb[128];
+                snprintf(lb, sizeof(lb), "factory REUSE id=%u color=%u (seen=%u reuse=%u)",
+                         id, color, g_fac_seen, g_fac_reuse);
+                LOGI("%s", lb);
+                marker(lb);
+            }
+            return exist;
+        }
+        if (g_fac_seen <= 8 || (g_fac_seen % 64) == 0) {
             char lb[128];
-            snprintf(lb, sizeof(lb), "factory: n=%u id=%u color=%u exists=%s (reuse-would=%u)",
-                     g_fac_seen, id, color, exist ? "Y" : "N", g_fac_would_reuse);
+            snprintf(lb, sizeof(lb), "factory NEW id=%u color=%u (seen=%u reuse=%u)",
+                     id, color, g_fac_seen, g_fac_reuse);
             LOGI("%s", lb);
             marker(lb);
         }
