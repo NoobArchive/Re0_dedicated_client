@@ -272,8 +272,8 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
         unsigned oid = p[0], nc = p[1];
         const unsigned char *cells = p + 2;
         p = cells + 2 * nc;
-        if (p > end || nc < 2)
-            continue;
+        if (p > end)
+            break;
         void *player = get_char(scene, oid);
         void *manor = player ? *(void **)((char *)player + OFF_PLAYER_MANOR) : 0;
         void *u0 = 0, *peer = 0;
@@ -283,7 +283,7 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
             why = 1;
         } else if (!re0_ptr_ok(*(void **)manor)) {   /* ★实体在**堆**上、只有 vptr 落在父库数据段 */
             why = 2;
-        } else {
+        } else if (nc >= 2) {
             /* ★打包铁律（2026-10-11 实测崩溃根因）：`GetLineUnit/GetManorUnit` 收的是
                `Gamma::TVector2<short>` —— **x 在低 16 位、y 在高 16 位**（= `x | (y<<16)`）。
                先前误写成 `x | (y<<8)` → 所有格都被裁到同一格（u0==u1）→ 线建成空链 →
@@ -303,6 +303,8 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
             peer = get_unit(scene, pprev);
             if (!u0 || !peer)
                 why = 3;
+        } else {
+            why = 4;      /* 0/1 格条目：只做"重绑检查"，不建线（服务端会给每个在场真人发一条） */
         }
         /* ★★ 每条线都做"防重复旗"检查：修"重连后领地不可用(幽灵)+线色≠地色"（实测 sameid=56 坐实）——
            同一 id 出现**两面旗对象**：网格/领地归 X，而 `player+292` 绑的是 Y。
