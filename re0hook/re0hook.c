@@ -421,22 +421,24 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
     }
 }
 
-/* `#13 ClearManor` 的校验：`[13][u16 n][n×(u8 x,u8 y)]` → 返回本条总长。 */
+/* `#13 ClearManor` 的校验：`[13][u32 manorID][u16 n][n×(u8 x,u8 y)]` → 返回本条总长。 */
 static unsigned re0_clear_check(void *conn, const unsigned char *buf, unsigned len) {
     (void)conn;
-    if (!buf || len < 3)
+    if (!buf || len < 7)
         return 0;
-    unsigned n = (unsigned)buf[1] | ((unsigned)buf[2] << 8);
-    return (len >= 3 + 2 * n) ? (3 + 2 * n) : 0;
+    unsigned n = (unsigned)buf[5] | ((unsigned)buf[6] << 8);
+    return (len >= 7 + 2 * n) ? (7 + 2 * n) : 0;
 }
 
 /* 负载：按**格坐标**清格（★不比较旗 id —— 实测两端旗 id 口径不一致，按 id 清会漏）。
    对每格取 `GetManorUnit` → 其 `+8`(所属旗) → `CManor::RemoveUnit(旗, unit)` + 让该格重绘。 */
 static void re0_clear_manor(void *conn, const unsigned char *buf, unsigned len) {
     (void)conn;
-    if (!g_parent || !buf || len < 3)
+    if (!g_parent || !buf || len < 7)
         return;
-    unsigned n = (unsigned)buf[1] | ((unsigned)buf[2] << 8);
+    unsigned mid_payload = (unsigned)buf[1] | ((unsigned)buf[2] << 8) | ((unsigned)buf[3] << 16) |
+                           ((unsigned)buf[4] << 24);
+    unsigned n = (unsigned)buf[5] | ((unsigned)buf[6] << 8);
     re0_fn_inst_t app_inst = (re0_fn_inst_t)PARENT_FN(OFF_APP_INST);
     void **app = (void **)app_inst();
     if (!app)
@@ -449,7 +451,7 @@ static void re0_clear_manor(void *conn, const unsigned char *buf, unsigned len) 
     void (*inval)(void *, void *) = (void (*)(void *, void *))PARENT_FN(OFF_INVALIDATE);
 
     unsigned cleared = 0, miss = 0;
-    const unsigned char *p = buf + 3;
+    const unsigned char *p = buf + 7;
     const unsigned char *end = buf + len;
     for (unsigned k = 0; k < n; ++k) {
         if (p + 2 > end)
@@ -474,8 +476,8 @@ static void re0_clear_manor(void *conn, const unsigned char *buf, unsigned len) 
             unsigned (*_mid)(void *) = (unsigned (*)(void *))PARENT_FN(OFF_GETMANORID);
             void *(*_gm)(void *, unsigned) =
                 (void *(*)(void *, unsigned))((uintptr_t)(g_parent + 0x00336804UL) | 1u);
-            if (_gm(scene, _mid(owner)) == owner) {
-                miss++;
+            if (_mid(owner) != mid_payload && _gm(scene, _mid(owner)) == owner) {
+                miss++;      /* ★非目标旗、且是**活旗** ⇒ 不动（防清空地皮）；id 命中或已死/残留才清 */
                 continue;
             }
         }
