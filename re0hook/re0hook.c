@@ -334,6 +334,10 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
             unsigned _mig = 0;                 /* ★本轮"过户"计数（上限 1200/条，防 ANR） */
             void *gmanor = 0;
             void *gdead = 0;      /* ★同 id 且**已销毁**的另一面旗（它的格是残留，待清） */
+            /* ★过户用（2026-10-11）：基类签名可靠 `(this, x, y, val, a5)`（伪码：LOWORD= x / HIWORD= y） */
+            void *(*_base_add)(void *, int, int, int, int) =
+                (void *(*)(void *, int, int, int, int))PARENT_FN(0x0033E424UL);
+            void (*_inval2)(void *, void *) = (void (*)(void *, void *))PARENT_FN(OFF_INVALIDATE);
             unsigned lmid0 = manor ? mid_of(manor) : 0xFFFFFFFFu;
             for (unsigned yy = 0; yy < LINE_SYNC_H; ++yy) {
                 for (unsigned xx = 0; xx < LINE_SYNC_W; ++xx) {
@@ -346,10 +350,20 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                     if (go == manor)
                         ++same;
                     else if (mid_of(go) == lmid0) {
-                        if (*(unsigned char *)((char *)go + 20) == 0) {   /* 活旗(CheckDestroy==0) */
+                        if (*(unsigned char *)((char *)go + 20) == 0) {
+                            /* 活旗(CheckDestroy==0) 且**不是树内那面** ⇒ ★把格**过户**到树内对象 `manor`
+                               （基类 `CManor::AddManorUnit` 会先把格从旧旗 RemoveUnit 再入新旗 ✓ 含计数/计分），
+                               再补 `InvalidateManorEntity`(刷新该格) + `SetParentChangedTime`(父旗色) ✓。
+                               ⇒ 修"树外活对象持有大片格"导致的幽灵/HUD%掉/拖不出线。上限 1200 格/条。 */
                             if (!gmanor)
                                 gmanor = go;
-                        } else if (!gdead) {                             /* 已销毁 ⇒ 记下待清 */
+                            if (manor && _mig < 1200) {
+                                _base_add(manor, (int)xx, (int)yy, *(unsigned char *)((char *)gu + 19), 0);
+                                _inval2(scene, (char *)gu + 12);
+                                set_parent(gu, 0, *(unsigned char *)((char *)manor + 21));
+                                ++_mig;
+                            }
+                        } else if (!gdead) {
                             gdead = go;
                         }
                         ++sameid;
