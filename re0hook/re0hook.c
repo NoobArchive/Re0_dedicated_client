@@ -169,6 +169,9 @@ static void patch_guard(void) {
    服务端在 `clear_manor_cells()` 里发（死亡/出局/换旗前），**必须早于** `#3(v,0)` 销毁旗。 */
 #define CLEAR_ID          13
 #define OFF_REMOVEUNIT    0x0033E2DCUL   /* CManor::RemoveUnit(CManorUnit*) */
+#define OFF_GETMANORID    0x0036DF9CUL   /* CManor::GetManorID() = *(manor+28)（★不是 vt+12：
+                                              `CManor` 的 vt+12 是 `GetManor()`，返回**旗对象自身**，
+                                              所以拿它跟 id 比永远不中 → 实测 `cleared=0`） */
 
 typedef void *(*re0_fn_inst_t)(void);
 typedef void *(*re0_fn_getchar_t)(void *scene, unsigned oid);
@@ -342,6 +345,7 @@ static void re0_clear_manor(void *conn, const unsigned char *buf, unsigned len) 
         return;
     re0_fn_getunit_t  get_munit = (re0_fn_getunit_t)PARENT_FN(OFF_GETMANORUNIT);
     re0_fn_addunit_t  rm_unit   = (re0_fn_addunit_t)PARENT_FN(OFF_REMOVEUNIT);  /* (manor, unit) → 忽略第3参 */
+    unsigned (*get_id)(void *)  = (unsigned (*)(void *))PARENT_FN(OFF_GETMANORID);
 
     unsigned cleared = 0;
     for (unsigned y = 0; y < LINE_SYNC_H; ++y) {
@@ -352,9 +356,7 @@ static void re0_clear_manor(void *conn, const unsigned char *buf, unsigned len) 
             void *owner = *(void **)((char *)u + 8);        /* CManorUnit+8 = 所属旗（0=无主） */
             if (!owner || !re0_ptr_ok(*(void **)owner))
                 continue;
-            void **vt = *(void ***)owner;
-            unsigned (*get_id)(void *) = (unsigned (*)(void *))((uintptr_t)vt[3] | 1u);  /* 虚表+12 = 旗 id */
-            if (get_id(owner) != mid)
+            if (get_id(owner) != mid)                       /* ★CManor::GetManorID() = *(manor+28) */
                 continue;
             rm_unit(owner, u, 0);
             ++cleared;
