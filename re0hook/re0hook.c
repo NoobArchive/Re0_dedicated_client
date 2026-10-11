@@ -321,11 +321,47 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                 }
             }
             unsigned rebound = 0;
-            if (gmanor && gmanor != manor && player) {
-                *(void **)((char *)player + OFF_PLAYER_MANOR) = gmanor;
-                manor = gmanor;                      /* ★线随后也挂 X（颜色与地一致） */
-                rebound = 1;
-                g_dedup++;
+            /* ★修重绑（2026-10-11）：网格里"同 id 的另一面旗"很可能是**已销毁旗的残留格**
+               （释放内存里 `+28` 的 id 仍可读）—— 直接绑它会踩野指针（疑为"多数仍幽灵"+偶发崩溃源）。
+               改用 `CGameScene::GetManor(id)`(0x336804) 取**活旗**：
+                 活旗==本旗     ⇒ 那些同 id 格是**残留** ⇒ 清掉（RemoveUnit + 重绘）
+                 活旗!=0且!=本旗 ⇒ 真·孪生 ⇒ 绑到活旗
+                 活旗==0        ⇒ 只清残留
+               注：`diag` 里 `rebind=` 语义：`1`=重绑、`2`=清了残留（复用同一字段省一次改动）。 */
+            {
+                void *(*_getmanor)(void *, unsigned) =
+                    (void *(*)(void *, unsigned))((uintptr_t)(g_parent + 0x00336804UL) | 1u);
+                unsigned lmid0 = manor ? mid_of(manor) : 0xFFFFFFFFu;
+                void *live = _getmanor(scene, lmid0);
+                if (live && live != manor && player) {
+                    *(void **)((char *)player + OFF_PLAYER_MANOR) = live;   /* 真·孪生 → 绑**活旗** */
+                    manor = live;
+                    rebound = 1;
+                    g_dedup++;
+                } else if (gmanor && (!live || live == manor)) {
+                    /* 残留格（owner 是那面已销毁/残旗）⇒ 逐个清掉 */
+                    re0_fn_addunit_t   _rm  = (re0_fn_addunit_t)PARENT_FN(OFF_REMOVEUNIT);
+                    void (*_inval)(void *, void *) =
+                        (void (*)(void *, void *))PARENT_FN(OFF_INVALIDATE);
+                    unsigned _n = 0;
+                    for (unsigned yy2 = 0; yy2 < LINE_SYNC_H; ++yy2) {
+                        for (unsigned xx2 = 0; xx2 < LINE_SYNC_W; ++xx2) {
+                            void *gu = get_munit(scene, xx2 | (yy2 << 16));
+                            if (!gu)
+                                continue;
+                            void *go = *(void **)((char *)gu + 8);
+                            if (go != gmanor)
+                                continue;
+                            _rm(go, gu, 0);
+                            _inval(scene, (char *)gu + 12);
+                            ++_n;
+                        }
+                    }
+                    if (_n) {
+                        rebound = 2;
+                        g_clear_applied += _n;
+                    }
+                }
             }
             if (!diag[0]) {
                 snprintf(diag, sizeof(diag),
