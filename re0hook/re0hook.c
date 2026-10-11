@@ -589,7 +589,7 @@ static void patch_factory(void) {
     }
     memcpy(stub, re0_fac_stub, RE0_FAC_STUB_LEN);
     __builtin___clear_cache((char *)stub, (char *)stub + RE0_FAC_STUB_LEN);
-    g_fac_stub = (void *)stub;
+    g_fac_stub = (void *)((uintptr_t)stub | 1u);   /* ★父库洞穴是 Thumb 代码：函数指针必须置 bit0，否则 SIGILL */
     if (range_set((uintptr_t)site, 4, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
         LOGW("factory site mprotect fail errno=%d", errno);
         return;
