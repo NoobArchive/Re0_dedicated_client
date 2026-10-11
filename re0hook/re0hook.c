@@ -157,6 +157,8 @@ static void patch_guard(void) {
 #define DISPATCH_ENTRY_SZ 20
 #define LINE_SYNC_ID      24
 #define LINE_SYNC_VAL     3              /* 线格 valuation（IDA：线=3；OnAddUnit 只对 <=3 计分） */
+#define LINE_SYNC_W       120            /* 地图格宽（`GetLineUnit` 内部按 scene 宽高裁剪，越界会被裁到边上） */
+#define LINE_SYNC_H       120
 
 typedef void *(*re0_fn_inst_t)(void);
 typedef void *(*re0_fn_getchar_t)(void *scene, unsigned oid);
@@ -217,7 +219,6 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
 
     re0_fn_getchar_t  get_char  = (re0_fn_getchar_t)PARENT_FN(OFF_GETCHAR);
     re0_fn_getunit_t  get_unit  = (re0_fn_getunit_t)PARENT_FN(OFF_GETLINEUNIT);
-    re0_fn_getunit_t  get_munit = (re0_fn_getunit_t)PARENT_FN(OFF_GETMANORUNIT);
     re0_fn_createline_t mk_line = (re0_fn_createline_t)PARENT_FN(OFF_CREATELINE);
     re0_fn_addunit_t  add_unit  = (re0_fn_addunit_t)PARENT_FN(OFF_LINE_ADDUNIT);
     re0_fn_setval_t   set_val   = (re0_fn_setval_t)PARENT_FN(OFF_SETVALUATION);
@@ -239,47 +240,54 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
             continue;
         void *player = get_char(scene, oid);
         void *manor = player ? *(void **)((char *)player + OFF_PLAYER_MANOR) : 0;
-        void *u0 = 0, *u1 = 0;
-        unsigned pk0 = 0, pk1 = 0;
+        void *u0 = 0, *peer = 0;
+        unsigned pk0 = 0, pprev = 0;
         int why = 0;                       /* 0=ok 1=player/manor 空 2=vptr 非法 3=unit 取不到 */
-        const char *src = "-";
         if (!player || !manor) {
             why = 1;
         } else if (!re0_ptr_ok(*(void **)manor)) {   /* ★实体在**堆**上、只有 vptr 落在父库数据段 */
             why = 2;
         } else {
-            pk0 = cells[0] | (cells[1] << 8);
-            pk1 = cells[2] | (cells[3] << 8);
-            u0 = get_unit(scene, pk0);
-            u1 = get_unit(scene, pk1);
-            src = "line";
-            if (!u0 || !u1) {              /* 兜底：line unit 表没有 → 试 manor unit 表 */
-                u0 = get_munit(scene, pk0);
-                u1 = get_munit(scene, pk1);
-                src = "manor";
+            /* ★打包铁律（2026-10-11 实测崩溃根因）：`GetLineUnit/GetManorUnit` 收的是
+               `Gamma::TVector2<short>` —— **x 在低 16 位、y 在高 16 位**（= `x | (y<<16)`）。
+               先前误写成 `x | (y<<8)` → 所有格都被裁到同一格（u0==u1）→ 线建成空链 →
+               玩家一移动就在 `CManorLine::AddUnit(格, NULL)` 的 `GetLast()==NULL` 上 `*(WORD*)(NULL+14)` 崩（fault 0xe）。 */
+            pk0 = cells[0] | (cells[1] << 16);
+            unsigned c1x = cells[2], c1y = cells[3];
+            /* 首格的 peer = **线的上一格**（原版 `CPlayer::LeaveManor(prev,new)` 的 prev）：
+               由前两格**外推**一格（c0 - (c1 - c0)）。必须在界内，否则退化为线内第二格。 */
+            int px = 2 * (int)cells[0] - (int)c1x;
+            int py = 2 * (int)cells[1] - (int)c1y;
+            if (px < 0 || px >= (int)LINE_SYNC_W || py < 0 || py >= (int)LINE_SYNC_H) {
+                px = (int)c1x;
+                py = (int)c1y;
             }
-            if (!u0 || !u1)
+            pprev = (unsigned)px | ((unsigned)py << 16);
+            u0 = get_unit(scene, pk0);
+            peer = get_unit(scene, pprev);
+            if (!u0 || !peer)
                 why = 3;
         }
         if (!diag[0]) {                    /* 只打第一条线的明细，避免刷屏 */
             snprintf(diag, sizeof(diag),
-                     "diag oid=%u nc=%u why=%d src=%s scene=%p player=%p manor=%p vptr=%p u0=%p u1=%p c0=(%u,%u) c1=(%u,%u)",
-                     oid, nc, why, src, (void *)scene, player, manor,
-                     manor ? *(void **)manor : 0, u0, u1,
-                     cells[0], cells[1], cells[2], cells[3]);
+                     "diag oid=%u nc=%u why=%d scene=%p player=%p manor=%p vptr=%p u0=%p peer=%p c0=(%u,%u) c1=(%u,%u) pv=(%u,%u)",
+                     oid, nc, why, (void *)scene, player, manor,
+                     manor ? *(void **)manor : 0, u0, peer,
+                     cells[0], cells[1], cells[2], cells[3],
+                     (pprev & 0xFFFF), (pprev >> 16));
         }
         if (why != 0) {
             skip++;
             continue;
         }
-        void *line = mk_line(manor, player, u1, u0);   /* 首格 + peer=第二格（见上） */
+        void *line = mk_line(manor, player, peer, u0);   /* 首格 + peer=线的上一格外推（见上） */
         if (!line) {
             skip++;
             continue;
         }
         set_val(u0, LINE_SYNC_VAL);
         for (unsigned i = 1; i < nc; ++i) {
-            unsigned pk = cells[2 * i] | (cells[2 * i + 1] << 8);
+            unsigned pk = cells[2 * i] | (cells[2 * i + 1] << 16);   /* ★y 在高 16 位 */
             void *u = get_unit(scene, pk);
             if (!u)
                 break;
