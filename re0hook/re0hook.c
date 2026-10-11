@@ -193,6 +193,7 @@ typedef void *(*re0_fn_setcurline_t)(void *player, void *line);
 
 static unsigned g_line_sync_applied = 0;
 static unsigned g_clear_applied = 0;
+static unsigned g_dedup = 0;              /* 旗对象去重（改绑 +292）次数 */
 
 /* 粗校验：**vptr** 是否落在父库映射区间内（vtable 在 .so 的 rodata/data.rel.ro）。
    ⚠️ 实体对象（scene/player/manor）本身是**堆**对象，地址不在父库区间 —— 2026-10-11 实测踩坑：
@@ -289,14 +290,16 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
             if (!u0 || !peer)
                 why = 3;
         }
-        if (!diag[0]) {                    /* 只打第一条线的明细，避免刷屏 */
-            /* ★扫全网格统计"本线挂的旗(manor)"与网格格子的归属关系（治"线色≠地色"的关键判定）：
-               same    = 格子所属旗**就是**同一对象（指针相等）→ 网格与线一致
-               sameid  = 格子所属旗是**另一对象**但 id 相同 → ★就是"同一 index 两面旗对象"
-               otherid = 格子属于别的 id（记第一个样本） */
+        /* ★★ 每条线都做"防重复旗"检查：修"重连后领地不可用(幽灵)+线色≠地色"（实测 sameid=56 坐实）——
+           同一 id 出现**两面旗对象**：网格/领地归 X，而 `player+292` 绑的是 Y。
+           ⇒ 客户端 `OnSetPosition` 里 `X != +292` → 从自己的地里画不出线；线挂 Y 而地属 X → 线色≠地色。
+           这里把 `player+292` **改绑到 X**（并让线也挂 X），一次性修掉两个症状。
+           HACKHACK 261011 re0-dev: 客户端旗口径重复（疑似 `#1` entries 与 `#17` 各建了一个对象），
+           理想修法是去重，这里先按"以网格为准"重新绑定。 */
+        {
             unsigned same = 0, sameid = 0, otherid = 0, oid1 = 0, ocol1 = 0;
-            unsigned lmid = manor ? mid_of(manor) : 0xFFFFFFFFu;
-            unsigned lcol = manor ? col_of(manor) : 0xFFFFFFFFu;
+            void *gmanor = 0;
+            unsigned lmid0 = manor ? mid_of(manor) : 0xFFFFFFFFu;
             for (unsigned yy = 0; yy < LINE_SYNC_H; ++yy) {
                 for (unsigned xx = 0; xx < LINE_SYNC_W; ++xx) {
                     void *gu = get_munit(scene, xx | (yy << 16));
@@ -307,18 +310,30 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                         continue;
                     if (go == manor)
                         ++same;
-                    else if (mid_of(go) == lmid)
+                    else if (mid_of(go) == lmid0) {
+                        if (!gmanor)
+                            gmanor = go;
                         ++sameid;
-                    else {
+                    } else {
                         if (!otherid) { oid1 = mid_of(go); ocol1 = col_of(go); }
                         ++otherid;
                     }
                 }
             }
-            snprintf(diag, sizeof(diag),
-                     "diag oid=%u nc=%u why=%d line(id=%u,col=%u) grid{same=%u sameid=%u other=%u o1=(%u,%u)} u0=%p c0=(%u,%u)",
-                     oid, nc, why, lmid, lcol, same, sameid, otherid, oid1, ocol1,
-                     u0, cells[0], cells[1]);
+            unsigned rebound = 0;
+            if (gmanor && gmanor != manor && player) {
+                *(void **)((char *)player + OFF_PLAYER_MANOR) = gmanor;
+                manor = gmanor;                      /* ★线随后也挂 X（颜色与地一致） */
+                rebound = 1;
+                g_dedup++;
+            }
+            if (!diag[0]) {
+                snprintf(diag, sizeof(diag),
+                         "diag oid=%u nc=%u why=%d line(id=%u,col=%u) grid{same=%u sameid=%u other=%u o1=(%u,%u)} rebind=%u u0=%p c0=(%u,%u)",
+                         oid, nc, why, manor ? mid_of(manor) : lmid0,
+                         manor ? col_of(manor) : 0xFFFFFFFFu,
+                         same, sameid, otherid, oid1, ocol1, rebound, u0, cells[0], cells[1]);
+            }
         }
         if (why != 0) {
             skip++;
