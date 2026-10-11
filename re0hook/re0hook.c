@@ -433,13 +433,22 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                                  ? ((void *(*)(void *, unsigned))((uintptr_t)(g_parent + 0x00336804UL) | 1u))(scene, mid_srv)
                                  : 0;
                 char sb[288];
+                /* ★过户"之后"再数一遍 `manor`（树内对象）名下有多少格 ⇒ 判定过户是否真的生效 */
+                unsigned _after = 0;
+                if (manor) {
+                    for (unsigned yy3 = 0; yy3 < LINE_SYNC_H; ++yy3) {
+                        for (unsigned xx3 = 0; xx3 < LINE_SYNC_W; ++xx3) {
+                            void *u3 = get_munit(scene, xx3 | (yy3 << 16));
+                            if (u3 && *(void **)((char *)u3 + 8) == manor)
+                                ++_after;
+                        }
+                    }
+                }
                 snprintf(sb, sizeof(sb),
-                         "ownchk oid=%u srv_id=%u tree=%p(id=%u,col=%u,flag=%u) p292=%p(id=%u,col=%u,flag=%u) gmanor=%p same=%u sameid=%u nc=%u",
+                         "ownchk oid=%u srv_id=%u tree=%p(id=%u,col=%u,flag=%u) p292=%p same=%u sameid=%u mig=%u sameAfter=%u nc=%u",
                          oid, mid_srv, tree, tree ? mid_of(tree) : 0, tree ? col_of(tree) : 0,
                          tree ? *(unsigned char *)((char *)tree + 20) : 0xFFu, manor,
-                         manor ? mid_of(manor) : 0, manor ? col_of(manor) : 0,
-                         manor ? *(unsigned char *)((char *)manor + 20) : 0xFFu,
-                         gmanor, same, sameid, nc);
+                         same, sameid, _mig, _after, nc);
                 LOGI("%s", sb);
                 marker(sb);
             }
