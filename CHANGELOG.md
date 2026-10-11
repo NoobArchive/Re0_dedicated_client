@@ -3,6 +3,22 @@
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 > 长期待办见独立 `TODO.md`。
 
+## 2026-10-11（14:20）— ★修 `#24` handler **SIGILL 崩溃**（`c020094`）—— ARM32 调 Thumb 必须置 bit0
+
+- **现场**：双端重连瞬间**双双崩溃**；客户端自有日志尾巴 =
+  `… InitSkillButton 5 / recv signal 4 / Gen core dump with signal: 4` ⇒ **SIGILL**，
+  且正好落在 `#24` 该到的那一刻（`#11` 之后）。
+- **根因**：父库 `libShellClient.so` 全是 **Thumb** 代码。用**函数指针**调用时**必须**把地址置 `bit0=1`，
+  否则 CPU 按 **ARM 模式**译码 → 非法指令 → SIGILL。我先前按 IDA 列表里的**偶数地址**直接调用 ⇒ 必崩。
+  （旧的那个 trampoline 没事，因为它用 `b.w` 相对跳转，模式不变。）
+- **修（`c020094`）**：新增 `PARENT_FN(off) = (g_parent+off) | 1u`，所有父库调用（`Inst`/`GetCharacterByID`/
+  `GetLineUnit`/`CreateLineFromCrossPos`/`AddUnit`/`SetValuation`/`SetCurLine`）统一走它；
+  ⚠️ **本库自己的 C 函数不要 `|1`**（编译器已带 Thumb 位）。
+  另加**父库映射区间指针校验**（`player+292` 与 vptr）——偏移若写错也不至于踩崩游戏。
+- 重封 **bop + bili 双包**并安装（`re0_1.3.3_hook_line24{,_bili}.apk`，库 11008B / md5 `8273F004`）。
+- **教训（已记入 TODO）**：注入库改完**必须**先"能跑通一条最小路径"再上真机；`bit0` 这类 ABI 细节
+  用 IDA 地址直调时最容易漏。
+
 ## 2026-10-11 — ★轨迹线同步 handler：`#24 LineSync`（`78d31bc`）
 
 - **背景**（IDA，详见 `../docs/__field-line-sync.md`）：客户端的"线" = `CManorLine`，挂在 `CPlayerClient+360`
