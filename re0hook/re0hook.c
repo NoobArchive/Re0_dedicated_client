@@ -545,6 +545,81 @@ static void install_handlers(void) {
     }
 }
 
+/* ============================================================================
+ * 工厂钩子（治"孪生旗/幽灵"的总根源，2026-10-11）
+ *   IDA 铁证：`CGameSceneClient::CreateManor(id,color)` @0x38EBE4 = `operator new(0x6C)` + ctor
+ *   ⇒ **每次都新建对象**；而 `CGameScene::AddManor` 在"id 已存在"时也会调用它 ⇒ 树里的旗指针被换成
+ *   新对象 ⇒ **旧对象失去身份但仍持有格子** = 幽灵/变色/归属分裂。
+ *   钩子策略（本步=最小验证）：先只**统计并打印**，再走原逻辑（不改行为）。
+ *   下一步（验证通过后）：id 已存在 ⇒ **复用旧对象**（只更新颜色）并直接返回，不再 new。
+ * 机制：trampoline/桩由 mk_patch.py 生成，运行时写进父库洞穴；trampoline 尾部字面量由本库填成
+ *   本库 C 函数地址（跨库调用 ✓），"调用原函数"走洞穴里的桩（跑原前两条指令后跳回 0x38EBE8）。
+ * ========================================================================== */
+static void *g_fac_stub = 0;
+static unsigned g_fac_seen = 0;
+static unsigned g_fac_would_reuse = 0;
+
+static void *re0_create_manor(void *scene, unsigned id, unsigned color);
+
+static void patch_factory(void) {
+    unsigned char *hook = (unsigned char *)(g_parent + RE0_FAC_HOOK_OFF);
+    unsigned char *stub = (unsigned char *)(g_parent + RE0_FAC_STUB_OFF);
+    unsigned char *site = (unsigned char *)(g_parent + RE0_FAC_SITE);
+    if (site[0] == re0_fac_branch[0] && site[1] == re0_fac_branch[1] &&
+        site[2] == re0_fac_branch[2] && site[3] == re0_fac_branch[3]) {
+        LOGI("factory hook already installed");
+        return;
+    }
+    if (!(site[0] == RE0_FAC_EXPECT0 && site[1] == RE0_FAC_EXPECT1 &&
+          site[2] == RE0_FAC_EXPECT2 && site[3] == RE0_FAC_EXPECT3)) {
+        LOGW("factory site unexpected: %02x %02x %02x %02x (skip)", site[0], site[1], site[2], site[3]);
+        marker("factory site mismatch");
+        return;
+    }
+    if (range_set((uintptr_t)hook, RE0_FAC_HOOK_LEN, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        LOGW("factory hook mprotect fail errno=%d", errno);
+        return;
+    }
+    memcpy(hook, re0_fac_hook, RE0_FAC_HOOK_LEN);
+    *(uint32_t *)(hook + RE0_FAC_LIT_OFF) = (uint32_t)(uintptr_t)re0_create_manor;  /* ★跨库调用靠它 */
+    __builtin___clear_cache((char *)hook, (char *)hook + RE0_FAC_HOOK_LEN);
+    if (range_set((uintptr_t)stub, RE0_FAC_STUB_LEN, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        LOGW("factory stub mprotect fail errno=%d", errno);
+        return;
+    }
+    memcpy(stub, re0_fac_stub, RE0_FAC_STUB_LEN);
+    __builtin___clear_cache((char *)stub, (char *)stub + RE0_FAC_STUB_LEN);
+    g_fac_stub = (void *)stub;
+    if (range_set((uintptr_t)site, 4, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        LOGW("factory site mprotect fail errno=%d", errno);
+        return;
+    }
+    memcpy(site, re0_fac_branch, 4);
+    __builtin___clear_cache((char *)site, (char *)site + 4);
+    LOGI("factory hook installed: hook=%p stub=%p", (void *)hook, g_fac_stub);
+    marker("factory hook installed");
+}
+
+static void *re0_create_manor(void *scene, unsigned id, unsigned color) {
+    void *(*orig)(void *, unsigned, unsigned) = (void *(*)(void *, unsigned, unsigned))g_fac_stub;
+    /* —— 最小验证阶段：只统计/打印，不改行为 —— */
+    ++g_fac_seen;
+    {
+        void *(*gm)(void *, unsigned) = (void *(*)(void *, unsigned))((uintptr_t)(g_parent + 0x00336804UL) | 1u);
+        void *exist = scene ? gm(scene, id) : 0;
+        if (exist)
+            ++g_fac_would_reuse;
+        if (g_fac_seen <= 8 || (g_fac_seen % 32) == 0) {
+            char lb[128];
+            snprintf(lb, sizeof(lb), "factory: n=%u id=%u color=%u exists=%s (reuse-would=%u)",
+                     g_fac_seen, id, color, exist ? "Y" : "N", g_fac_would_reuse);
+            LOGI("%s", lb);
+            marker(lb);
+        }
+    }
+    return orig(scene, id, color);
+}
+
 static void *watch_thread(void *arg) {
     (void)arg;
     prctl(PR_SET_NAME, "re0hook-hb", 0, 0, 0);   /* 线程名 → /proc/<pid>/task/<tid>/comm 可直接看到 */
@@ -586,6 +661,7 @@ __attribute__((constructor)) static void re0_init(void) {
         return;
     }
     patch_guard();
+    patch_factory();
     pthread_t th;
     if (pthread_create(&th, NULL, watch_thread, NULL) == 0) {
         pthread_detach(th);

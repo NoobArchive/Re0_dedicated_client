@@ -127,6 +127,51 @@ def _emit_tramp(tgt):
     return bytes(out), labels
 
 
+# ============================================================================
+# 工厂钩子（2026-10-11）：`CGameSceneClient::CreateManor(id, color)` @ 0x38EBE4
+#   它**每次都 new 一个新对象**（IDA 伪码铁证）⇒ `CGameScene::AddManor` 在"id 已存在"时也会把
+#   树里的旗指针换成新对象 ⇒ 旧对象失去身份但**仍持有格子** = 幽灵/变色/分裂的总根源。
+#   钩住它：id 已存在 ⇒ **复用旧对象**（只改颜色），否则才走原逻辑。
+# 机制：运行时由 libre0hook 把 trampoline/桩写进父库洞穴，并把"我的 C 函数地址"写进
+#   trampoline 尾部的字面量槽（父库洞穴可写 ✓，避免跨库静态寻址）。
+# ============================================================================
+CAVE_HOOK = 0x531200          # 钩子 trampoline（须全零）
+CAVE_STUB = 0x531280          # "调用原函数"桩（须全零）
+FAC_SITE = 0x38EBE4           # CreateManor 入口
+FAC_CONT = 0x38EBE8           # 原函数第 2 条指令之后
+FAC_ORIG = bytes.fromhex("f8b50746")   # 原前 4 字节 = push.w {r3-r7,lr} ; mov r7,r0（两条 16 位 ✓）
+FAC_LIT_OFF = 24              # trampoline 里"我的 C 函数地址"字面量的字节偏移
+
+
+def build_factory_blobs():
+    """生成 (hook_tramp, stub)。hook_tramp 尾部偏移 FAC_LIT_OFF 处是占位字面量（运行时填）。"""
+    # --- 钩子 trampoline ---
+    hook = bytearray()
+    hook += asm1("push.w {r0, r1, r2, r3, lr}", CAVE_HOOK)          # 0
+    assert len(hook) == 4, hook.hex()
+    # ldr.w r12, [pc, #16] → 读的是 (本指令地址+4)+16 = CAVE_HOOK+8+16 = CAVE_HOOK+24 ✓
+    hook += asm1("ldr.w r12, [pc, #16]", CAVE_HOOK + 4)
+    assert len(hook) == 8, hook.hex()
+    hook += asm1("blx r12", CAVE_HOOK + 8)
+    assert len(hook) == 10, hook.hex()
+    hook += asm1("pop.w {r0, r1, r2, r3, lr}", CAVE_HOOK + 10)
+    assert len(hook) == 14, hook.hex()
+    hook += FAC_ORIG                                                # 14..18 原两条指令
+    assert len(hook) == 18, hook.hex()
+    hook += asm1("b.w %d" % FAC_CONT, CAVE_HOOK + 18)               # 18..22 回原函数
+    assert len(hook) == 22, hook.hex()
+    hook += b"\x00\x00"                                             # 22..24 对齐填充
+    hook += b"\x00\x00\x00\x00"                                     # 24..28 字面量（运行时填 C 函数地址）
+    assert len(hook) == 28
+    assert hook[FAC_LIT_OFF:] == b"\x00" * 4
+    # --- "调用原函数"桩（我的 C 在"确实要新建"时用它）---
+    stub = bytearray()
+    stub += FAC_ORIG                                                # 0..4
+    stub += asm1("b.w %d" % FAC_CONT, CAVE_STUB + 4)                # 4..8
+    assert len(stub) == 8, stub.hex()
+    return bytes(hook), bytes(stub)
+
+
 def build_tramp():
     """两遍：pass1 用占位目标定址，pass2 用真值并校验布局不变。"""
     ph = {k: CAVE_TRAMP + 4 for k in ("bump", "null", "L1", "L2")}
@@ -182,6 +227,18 @@ def main():
     open(DST, "wb").write(d)
     print("written: %s\n  md5=%s" % (DST, hashlib.md5(d).hexdigest()))
 
+    # ---- 工厂钩子（2026-10-11）----
+    fac_hook, fac_stub = build_factory_blobs()
+    assert len(fac_hook) == 28 and len(fac_stub) == 8
+    assert all(b == 0 for b in d[CAVE_HOOK:CAVE_HOOK + len(fac_hook)]), "工厂钩子洞穴非全零"
+    assert all(b == 0 for b in d[CAVE_STUB:CAVE_STUB + len(fac_stub)]), "工厂桩洞穴非全零"
+    assert d[CAVE_STUB + len(fac_stub):CAVE_STUB + len(fac_stub) + len(fac_hook)] is not None
+    cur = bytes(d[FAC_SITE:FAC_SITE + 4])
+    assert cur == FAC_ORIG, "工厂入口原字节不符: %s" % cur.hex(" ")
+    fac_br = asm1("b.w %d" % CAVE_HOOK, FAC_SITE)
+    assert len(fac_br) == 4
+    print("factory hook @ %#x: %s -> %s (原 %s)" % (FAC_SITE, cur.hex(" "), fac_br.hex(" "), FAC_ORIG.hex(" ")))
+
     with open(HDR, "w", encoding="utf-8") as f:
         f.write("// 由 tools/mk_patch.py 生成 —— 勿手改（改参数请改脚本重跑）。\n")
         f.write("#pragma once\n#include <stdint.h>\n\n")
@@ -198,6 +255,28 @@ def main():
             if (i + 1) % 8 == 0:
                 f.write("\n    ")
         f.write("\n};\n\n")
+        # ---- 工厂钩子（2026-10-11）----
+        f.write("#define RE0_FAC_SITE     0x%08XUL\n" % FAC_SITE)
+        f.write("#define RE0_FAC_HOOK_OFF 0x%08XUL\n" % CAVE_HOOK)
+        f.write("#define RE0_FAC_STUB_OFF 0x%08XUL\n" % CAVE_STUB)
+        f.write("#define RE0_FAC_LIT_OFF  %d\n" % FAC_LIT_OFF)
+        f.write("#define RE0_FAC_HOOK_LEN %d\n#define RE0_FAC_STUB_LEN %d\n" % (len(fac_hook), len(fac_stub)))
+        f.write("#define RE0_FAC_EXPECT0 %d\n#define RE0_FAC_EXPECT1 %d\n#define RE0_FAC_EXPECT2 %d\n#define RE0_FAC_EXPECT3 %d\n"
+                % (FAC_ORIG[0], FAC_ORIG[1], FAC_ORIG[2], FAC_ORIG[3]))
+        f.write("static const uint8_t re0_fac_hook[RE0_FAC_HOOK_LEN] = {\n    ")
+        for i, b in enumerate(fac_hook):
+            f.write("0x%02x," % b)
+            if (i + 1) % 8 == 0:
+                f.write("\n    ")
+        f.write("\n};\n\n")
+        f.write("static const uint8_t re0_fac_stub[RE0_FAC_STUB_LEN] = {\n    ")
+        for i, b in enumerate(fac_stub):
+            f.write("0x%02x," % b)
+            if (i + 1) % 8 == 0:
+                f.write("\n    ")
+        f.write("\n};\n\n")
+        f.write("static const uint8_t re0_fac_branch[4] = {0x%02x,0x%02x,0x%02x,0x%02x};\n"
+                % (fac_br[0], fac_br[1], fac_br[2], fac_br[3]))
         f.write("static const uint8_t re0_branch[4] = {0x%02x,0x%02x,0x%02x,0x%02x};\n"
                 % (br[0], br[1], br[2], br[3]))
     print("written: %s" % os.path.abspath(HDR))
