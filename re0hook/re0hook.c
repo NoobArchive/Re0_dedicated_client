@@ -315,6 +315,7 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
         {
             unsigned same = 0, sameid = 0, otherid = 0, oid1 = 0, ocol1 = 0;
             void *gmanor = 0;
+            void *gdead = 0;      /* ★同 id 且**已销毁**的另一面旗（它的格是残留，待清） */
             unsigned lmid0 = manor ? mid_of(manor) : 0xFFFFFFFFu;
             for (unsigned yy = 0; yy < LINE_SYNC_H; ++yy) {
                 for (unsigned xx = 0; xx < LINE_SYNC_W; ++xx) {
@@ -327,8 +328,12 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                     if (go == manor)
                         ++same;
                     else if (mid_of(go) == lmid0) {
-                        if (!gmanor)
-                            gmanor = go;
+                        if (*(unsigned char *)((char *)go + 20) == 0) {   /* 活旗(CheckDestroy==0) */
+                            if (!gmanor)
+                                gmanor = go;
+                        } else if (!gdead) {                             /* 已销毁 ⇒ 记下待清 */
+                            gdead = go;
+                        }
                         ++sameid;
                     } else {
                         if (!otherid) { oid1 = mid_of(go); ocol1 = col_of(go); }
@@ -364,7 +369,7 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                     manor = live;
                     rebound = 1;
                     g_dedup++;
-                } else if (_xflag && gmanor && (!live || live == manor)) {
+                } else if (gdead) {                  /* ★已销毁的 X ⇒ 清它的残留格 */
                     /* 残留格（owner 是那面已销毁/残旗）⇒ 逐个清掉 */
                     re0_fn_addunit_t   _rm  = (re0_fn_addunit_t)PARENT_FN(OFF_REMOVEUNIT);
                     void (*_inval)(void *, void *) =
@@ -376,7 +381,7 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                             if (!gu)
                                 continue;
                             void *go = *(void **)((char *)gu + 8);
-                            if (go != gmanor)
+                            if (go != gdead)
                                 continue;
                             _rm(go, gu, 0);
                             _inval(scene, (char *)gu + 12);
