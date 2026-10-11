@@ -22,6 +22,10 @@
   （返回**旗对象自身**，`OnSetPosition` 里正是拿它和 `player+292` 比指针）⇒ 与 id 比永远不中。
   改用 **`CManor::GetManorID()`@`0x36DF9C`（= `*(manor+28)`）** ⇒ 修正（`6eaafe6`）。
 
+- **二次修（`f875c6e`）**：清格后旧色块**残留（灰底）**、要走过才消失 —— 因为只清了归属没让**渲染失效**。
+  补 `CGameSceneClient::InvalideManorEntity`@`0x38EEE2`（参数 = `unit+12` 位置引用；与
+  `CManorLineClient::AddUnit` 刷新单格用的是同一个）⇒ 每清一格就地重绘。
+
 ## ✅ 2026-10-11（15:10）— **轨迹线同步完成，用户实测确认成功**（`543d9fa`）
 
 - 用户复测：**断线重连后能看到对方的轨迹线了** ✓✓（`line-sync: applied=2 skip=0`，之后无新 tombstone）。
