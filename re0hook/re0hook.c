@@ -412,6 +412,23 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                     }
                 }
             }
+            /* ★归属自检（2026-10-11，见 docs/additional-research/field-manor-ownership-review.md §6.1）：
+               一条日志看清"服务端期望的旗 id / 树内对象 / player+292 对象 / 持格的同 id 对象"是否同一指针。 */
+            {
+                void *tree = (scene && mid_srv)
+                                 ? ((void *(*)(void *, unsigned))((uintptr_t)(g_parent + 0x00336804UL) | 1u))(scene, mid_srv)
+                                 : 0;
+                char sb[288];
+                snprintf(sb, sizeof(sb),
+                         "ownchk oid=%u srv_id=%u tree=%p(id=%u,col=%u,flag=%u) p292=%p(id=%u,col=%u,flag=%u) gmanor=%p same=%u sameid=%u nc=%u",
+                         oid, mid_srv, tree, tree ? mid_of(tree) : 0, tree ? col_of(tree) : 0,
+                         tree ? *(unsigned char *)((char *)tree + 20) : 0xFFu, manor,
+                         manor ? mid_of(manor) : 0, manor ? col_of(manor) : 0,
+                         manor ? *(unsigned char *)((char *)manor + 20) : 0xFFu,
+                         gmanor, same, sameid, nc);
+                LOGI("%s", sb);
+                marker(sb);
+            }
             if (!diag[0]) {
                 snprintf(diag, sizeof(diag),
                          "diag oid=%u nc=%u why=%d line(id=%u,col=%u) grid{same=%u sameid=%u other=%u o1=(%u,%u)} rebind=%u u0=%p c0=(%u,%u)",
