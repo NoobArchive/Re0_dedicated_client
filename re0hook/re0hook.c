@@ -224,6 +224,8 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
     const unsigned char *p = buf + 2;
     const unsigned char *end = buf + len;
     unsigned ok = 0, skip = 0;
+    char diag[256];
+    diag[0] = 0;
     for (unsigned k = 0; k < n; ++k) {
         if (p + 2 > end)
             break;
@@ -234,19 +236,28 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
             continue;
         void *player = get_char(scene, oid);
         void *manor = player ? *(void **)((char *)player + OFF_PLAYER_MANOR) : 0;
-        if (!player || !manor) {          /* #2 还没到 / 旗未绑 → 跳过（不崩） */
-            skip++;
-            continue;
+        void *u0 = 0, *u1 = 0;
+        unsigned pk0 = 0, pk1 = 0;
+        int why = 0;                       /* 0=ok 1=player/manor 2=ptr非法 3=unit NULL */
+        if (!player || !manor) {
+            why = 1;
+        } else if (!re0_ptr_ok(manor) || !re0_ptr_ok(*(void **)manor)) {
+            why = 2;
+        } else {
+            pk0 = cells[0] | (cells[1] << 8);
+            pk1 = cells[2] | (cells[3] << 8);
+            u0 = get_unit(scene, pk0);
+            u1 = get_unit(scene, pk1);
+            if (!u0 || !u1)
+                why = 3;
         }
-        if (!re0_ptr_ok(manor) || !re0_ptr_ok(*(void **)manor)) {   /* 校验对象/vptr */
-            skip++;
-            continue;
+        if (!diag[0]) {                    /* 只打第一条线的明细，避免刷屏 */
+            snprintf(diag, sizeof(diag),
+                     "diag oid=%u nc=%u why=%d scene=%p player=%p manor=%p u0=%p u1=%p c0=(%u,%u) c1=(%u,%u)",
+                     oid, nc, why, (void *)scene, player, manor, u0, u1,
+                     cells[0], cells[1], cells[2], cells[3]);
         }
-        unsigned pk0 = cells[0] | (cells[1] << 8);
-        unsigned pk1 = cells[2] | (cells[3] << 8);
-        void *u0 = get_unit(scene, pk0);
-        void *u1 = get_unit(scene, pk1);
-        if (!u0 || !u1) {
+        if (why != 0) {
             skip++;
             continue;
         }
@@ -269,9 +280,9 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
     }
     g_line_sync_applied += ok;
     {
-        char lbuf[128];
-        snprintf(lbuf, sizeof(lbuf), "line-sync: applied=%u skip=%u (total=%u)", ok, skip,
-                 g_line_sync_applied);
+        char lbuf[320];
+        snprintf(lbuf, sizeof(lbuf), "line-sync: applied=%u skip=%u (total=%u) | %s", ok, skip,
+                 g_line_sync_applied, diag);
         LOGI("%s", lbuf);
         marker(lbuf);
     }
