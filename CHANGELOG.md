@@ -3,6 +3,20 @@
 > 最新改动在最上面。打包/生效流程见 `README.md`。改完必须**回封 `.r` → 塞进 APK → 安装**才生效。
 > 长期待办见独立 `TODO.md`。
 
+## 2026-10-11（14:30）— `#24` 已经不崩但 **`applied=0 skip=2`**（两条线全跳过）— 加诊断待定位（`ae6fae7`）
+
+- 现场（Field 日志 ✓ 服务端没问题）：
+  `line_sync 明细 oid/trail/joined/finished: [(1, 18, True, False), (5, 95, True, False)]` →
+  `-> F2C #24 LineSync collect=[(1,18), (5,95)]` **已下发**；客户端 `line-sync: applied=0 skip=2`（**不崩**了 ✓）。
+- ⇒ 崩溃已修 ✓，但 handler 在 3 个 skip 点之一拦下了每条线。已加逐条诊断（`ae6fae7`）：
+  `diag oid/nc/why/scene/player/manor/u0/u1/前两格坐标`，`why`：**1**=player 或 `+292` 旗为空，**2**=指针不在父库区间，
+  **3**=`GetLineUnit` 返回 NULL（该格没有 line unit）。
+- **首要怀疑**（取 `why` 即可定案）：
+  - `why=1` → 重连时客户端 `#2` 里用 `SPC_TEAM_ID` 找 `GetManor(id)` **找不到旗** ⇒ `+292=null`
+    （服务端 `#2` 之前没有把**所有**旗用 `#17` 补一遍 —— 这与用户报的"重连后领地颜色不同步"是**同一个根因**）。
+  - `why=3` → 每格的 line unit 不是预分配/未创建，需要在建线前先让该格有 unit（或改用 `GetManorUnit` 兜底）。
+- 已重封双包（bop/bili，库 11408B）。
+
 ## 2026-10-11（14:20）— ★修 `#24` handler **SIGILL 崩溃**（`c020094`）—— ARM32 调 Thumb 必须置 bit0
 
 - **现场**：双端重连瞬间**双双崩溃**；客户端自有日志尾巴 =
