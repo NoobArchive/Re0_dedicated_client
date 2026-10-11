@@ -347,12 +347,13 @@ static void re0_line_sync(void *conn, const unsigned char *buf, unsigned len) {
                     (void *(*)(void *, unsigned))((uintptr_t)(g_parent + 0x00336804UL) | 1u);
                 unsigned lmid0 = manor ? mid_of(manor) : 0xFFFFFFFFu;
                 void *live = _getmanor(scene, lmid0);
-                if (live && live != manor && player) {
-                    *(void **)((char *)player + OFF_PLAYER_MANOR) = live;   /* 真·孪生 → 绑**活旗** */
+                if (gmanor && gmanor != manor && player) {
+                    *(void **)((char *)player + OFF_PLAYER_MANOR) = gmanor;   /* 真·孪生 → 绑**活旗** */
                     manor = live;
                     rebound = 1;
                     g_dedup++;
-                } else if (gmanor && (!live || live == manor)) {
+                } else if (0 /* 2026-10-11: 不再"清残留" —— 实测会把**真正拥有领地的 X**(同 id 不同对象)误清, 导致"自己领地变空白/HUD 0%" */
+                           && gmanor && (!live || live == manor)) {
                     /* 残留格（owner 是那面已销毁/残旗）⇒ 逐个清掉 */
                     re0_fn_addunit_t   _rm  = (re0_fn_addunit_t)PARENT_FN(OFF_REMOVEUNIT);
                     void (*_inval)(void *, void *) =
