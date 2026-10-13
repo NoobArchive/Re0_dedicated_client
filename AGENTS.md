@@ -34,7 +34,7 @@ Agent Git 提交身份: re0-dev <me@mizukoud.icu>
 
 如果你找不到用户指定的相关文件，请重读 CONTRIBUTING.md，不要手动去尝试研究解包流程。
 
-- Everything search
+- Everything search - OpenCode 全局
 - MT 管理器 MCP (需 ADB 转发，可能偶尔 OpenCode 无法连接，此时使用 JSON-RPC)
 - IDA MCP (设备带有 HCLI 和 IDA Pro)
 
